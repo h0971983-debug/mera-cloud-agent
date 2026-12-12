@@ -1,5 +1,5 @@
 """Small, gated demo agent. No shell, package installation, or arbitrary network access."""
-import ast,base64,binascii,datetime,hmac,json,math,operator,os,re,urllib.request,urllib.error
+import ast,base64,binascii,datetime,hmac,json,math,operator,os,re,urllib.parse,urllib.request,urllib.error
 import tools
 import integrations
 from http.server import ThreadingHTTPServer,BaseHTTPRequestHandler
@@ -87,15 +87,16 @@ class Handler(BaseHTTPRequestHandler):
   if integrations.MODE in ('hybrid','password') and hmac.compare_digest(token,PASSWORD):return {'id':None},None
   return None,None
  def do_GET(self):
-  if self.path=='/api/config':return self.send(200,{'authMode':integrations.MODE,'supabaseUrl':integrations.URL,'publishableKey':integrations.PUBLIC_KEY})
-  if self.path=='/api/history':
+  path=urllib.parse.urlsplit(self.path).path
+  if path=='/api/config':return self.send(200,{'authMode':integrations.MODE,'supabaseUrl':integrations.URL,'publishableKey':integrations.PUBLIC_KEY})
+  if path=='/api/history':
    user,token=self.identity()
    if not user or not token:return self.send(401,{'error':'Google login zaroori hai.'})
    try:return self.send(200,{'messages':list(reversed(integrations.history(token)))})
    except Exception:return self.send(503,{'error':'Saved history nahin mili. Database settings check karein.'})
   files={'/':('index.html','text/html; charset=utf-8'),'/app.js':('app.js','text/javascript; charset=utf-8'),'/style.css':('style.css','text/css; charset=utf-8'),'/supabase.js':('supabase.js','text/javascript; charset=utf-8')}
-  if self.path not in files: return self.send(404,{'error':'Not found'})
-  name,ct=files[self.path];self.send(200,(ROOT/'static'/name).read_bytes(),ct)
+  if path not in files: return self.send(404,{'error':'Not found'})
+  name,ct=files[path];self.send(200,(ROOT/'static'/name).read_bytes(),ct)
  def do_DELETE(self):
   if self.path!='/api/history':return self.send(404,{'error':'Not found'})
   user,token=self.identity()
