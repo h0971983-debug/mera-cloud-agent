@@ -3,7 +3,7 @@ services:
     name: mera-cloud-agent
     runtime: python
     plan: free
-    buildCommand: python -m compileall -q server.py
+    buildCommand: pip install -r requirements.txt
     startCommand: python server.py
     envVars:
       - key: GEMINI_API_KEY

@@ -1,10 +1,10 @@
 # Mera Cloud Agent — demo
 
-Mobile-friendly beginner demo. Python standard library only. Uses Gemini API with two narrowly scoped tools: basic arithmetic and current UTC time. Each question is independent. **No web search, file upload, GitHub integration, long-term memory, shell access or tool installation is implemented.** Do not expose it to untrusted users as a production service.
+Mobile-friendly beginner demo. Python standard library only. Uses Gemini API with arithmetic, UTC time, optional Tavily web search and public-page extraction, uploads of TXT/MD/CSV/text PDF/XLSX, and generation of TXT/PDF/basic XLSX files. Each question is independent. No GitHub integration, long-term memory, shell access or tool installation is implemented. Do not expose it to untrusted users as a production service.
 
 ## Free deployment on Render
 1. Create a new **public** GitHub repository and upload these files. Never commit keys, passwords, chat logs or user documents.
-2. Sign up to Render, select **New > Web Service**, connect the GitHub repository and pick the **Free** instance. Build command: `python -m compileall -q server.py`; start command: `python server.py`.
+2. Sign up to Render, select **New > Web Service**, connect the GitHub repository and pick the **Free** instance. Build command: `pip install -r requirements.txt`; start command: `python server.py`.
 3. In Render's **Environment** settings add `GEMINI_API_KEY` (your Google AI Studio key), `AGENT_PASSWORD` (a long random password, 16+ characters), and optionally `GEMINI_MODEL` (an API model your project can use with tool calling; default `gemini-3.5-flash-lite`). Save as secret environment values, never in GitHub. Do not paste secrets in chat.
 4. Deploy and open the HTTPS URL. Enter your access password and try `1250 * 34`. Confirm the Tool label says `calculate`.
 
@@ -17,3 +17,8 @@ Dynamic installation and arbitrary command execution are intentionally not imple
 
 ## Local tests
 `python -m unittest discover -s tests -v`
+
+## Optional web tools
+Create a Tavily account, review free-plan limits and terms, and set `TAVILY_API_KEY` in Render Environment, never in GitHub. Search and public page extraction require checking Web in the UI; searches/URLs are sent to Tavily and resulting content to Gemini. Do not send private URLs or secrets. External pages and uploads may contain prompt injection; this demo is not an adequate isolation boundary for sensitive information. Uploaded text is sent to Gemini and upload is mutually exclusive with web access on a given request.
+
+File limits: 2 MB uploads, PDF up to 30 pages (text only, no OCR), XLSX first three sheets / 200 rows / 20 columns, extracted text truncated at 30,000 characters. Download links and uploaded files do not persist after the session or restart. Report PDF uses standard fonts and may not support all scripts. XLSX creation accepts simple tab-separated text, not a full formatting engine.
