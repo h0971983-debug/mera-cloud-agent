@@ -59,13 +59,17 @@ if [ ${#SRC[@]} -gt 0 ]; then
   mapfile -t CLS < <(find /tmp/agent-build/classes -name '*.class')
   if [ ${#CLS[@]} -eq 0 ]; then echo "Java code did not compile; see the messages above."; exit 95; fi
   "$BT/d8" --release --min-api __MIN__ --lib "$AJ" --output /tmp/agent-build/dex "${CLS[@]}" || exit 96
-  python3 - "$OUT" <<'PY'
+  # Attach the code to the linked APK itself: zipalign later rewrites $OUT from this
+  # file, so writing the dex to any other path silently loses it.
+  python3 - /tmp/agent-build/app.apk <<'PY'
 import sys
 from zipfile import ZipFile, ZIP_DEFLATED
 with ZipFile(sys.argv[1], 'a') as z:
     z.write('/tmp/agent-build/dex/classes.dex', 'classes.dex', compress_type=ZIP_DEFLATED)
 PY
 fi
+NEEDS_CODE=false
+[ ${#SRC[@]} -gt 0 ] && NEEDS_CODE=true
 "$BT/zipalign" -f -P 16 4 /tmp/agent-build/app.apk /tmp/agent-build/aligned.apk || exit 97
 if [ -n "${SIGN_KS:-}" ] && [ -f "$SIGN_KS" ]; then
   # Signing happens inside this throwaway sandbox; the key file is deleted with it.
@@ -81,6 +85,14 @@ if [ -n "${SIGN_KS:-}" ] && [ -f "$SIGN_KS" ]; then
 else
   cp /tmp/agent-build/aligned.apk "$OUT" || exit 98
 fi
+python3 - "$OUT" "$NEEDS_CODE" <<'PY'
+import sys
+from zipfile import ZipFile
+out, needs = sys.argv[1], sys.argv[2] == 'true'
+if needs and 'classes.dex' not in ZipFile(out).namelist():
+    print('classes.dex missing from the APK; refusing to hand out a broken file.')
+    raise SystemExit(88)
+PY
 echo "APK READY"
 '''
 

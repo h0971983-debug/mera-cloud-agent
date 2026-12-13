@@ -136,6 +136,26 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(ab.suggested_name(files), 'Hello-Agent.apk')
         self.assertEqual(ab.suggested_name({'AndroidManifest.xml': '<manifest xmlns:android="x" package="com.x.hello"><application/></manifest>'}), 'hello.apk')
 
+    def test_dex_is_written_into_the_linked_apk(self):
+        # zipalign rewrites $OUT from /tmp/agent-build/app.apk, so the dex has to be
+        # added to that file. Writing it to $OUT leaves a code-less APK behind.
+        script = ab.build_script()
+        self.assertIn("python3 - /tmp/agent-build/app.apk <<'PY'", script)
+        self.assertNotIn('python3 - "$OUT" <<\'PY\'', script)
+
+    def test_a_codeless_apk_is_refused(self):
+        script = ab.build_script()
+        self.assertIn('classes.dex missing from the APK', script)
+        self.assertIn('raise SystemExit(88)', script)
+        self.assertIn('NEEDS_CODE=true', script)
+
+    def test_signing_keeps_the_code(self):
+        script = ab.build_script()
+        sign_at = script.index('apksigner')
+        dex_at = script.index("classes.dex', compress_type")
+        self.assertLess(dex_at, sign_at, 'code must be added before signing')
+        self.assertIn('APK SIGNED', script)
+
     def test_build_output_is_quiet(self):
         script = ab.build_script()
         self.assertIn('javac -nowarn', script)
