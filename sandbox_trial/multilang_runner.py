@@ -12,7 +12,9 @@ def run_code(client,params_type,language,code):
  if not isinstance(code,str) or not code.strip() or len(code.encode('utf-8'))>12000:raise ValueError('Code invalid ya bohat bara hai.')
  if language=='python':return run_python(client,params_type,code)
  path,command=CONFIG[language]
- params=params_type(language='python',public=False,network_block_all=True,ttl_minutes=5,auto_stop_interval=2,auto_delete_interval=0,ephemeral=True,labels={'purpose':'agent-code-run'})
+ options={'language':'python','public':False,'network_block_all':True,'ttl_minutes':5,'auto_stop_interval':2,'auto_delete_interval':0,'ephemeral':True,'labels':{'purpose':'agent-code-run'}}
+ if language=='java':options['snapshot']='agent-java-17'
+ params=params_type(**options)
  sandbox=None
  try:
   sandbox=client.create(params,timeout=60)
