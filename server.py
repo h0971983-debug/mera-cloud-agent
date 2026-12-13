@@ -5,6 +5,7 @@ import integrations
 from syntax_checker import check_python_syntax
 from data_checks import check_json,text_sha256
 import coding_tools
+import more_tools
 import threading,time
 from sandbox_trial.daytona_smoke import run as sandbox_smoke
 from sandbox_trial.python_runner import run_python
@@ -32,6 +33,7 @@ def calculate(expr):
  return walk(ast.parse(expr,mode='eval').body)
 TOOLS=[{'functionDeclarations':[{'name':'calculate','description':'Calculate basic arithmetic. Supports +, -, *, /, %, parentheses; no powers.','parameters':{'type':'object','properties':{'expression':{'type':'string'}},'required':['expression']}},{'name':'current_time_utc','description':'Get the current UTC time.','parameters':{'type':'object','properties':{}}}]}]
 TOOLS[0]['functionDeclarations'] += [
+ {'name':'text_data_helper','description':'Perform one small text or data operation. Actions: count_text, number_lines, deduplicate_lines, sort_lines (option asc/desc), find_text (option search term), change_case (option upper/lower/title), json_keys, csv_column (option exact header), date_difference (text start and option end YYYY-MM-DD), url_encode (option encode/decode). These are bounded text operations, not encryption or web access.','parameters':{'type':'object','properties':{'action':{'type':'string','enum':['count_text','number_lines','deduplicate_lines','sort_lines','find_text','change_case','json_keys','csv_column','date_difference','url_encode']},'text':{'type':'string'},'option':{'type':'string'}},'required':['action','text']}},
  {'name':'compare_text','description':'Compare two short texts and show a bounded line-by-line diff.','parameters':{'type':'object','properties':{'before':{'type':'string'},'after':{'type':'string'}},'required':['before','after']}},
  {'name':'format_json','description':'Format and indent provided JSON text. Duplicate keys are not preserved.','parameters':{'type':'object','properties':{'text':{'type':'string'}},'required':['text']}},
  {'name':'csv_summary','description':'Summarize small CSV text: header, row count, column count and inconsistent row widths.','parameters':{'type':'object','properties':{'text':{'type':'string'}},'required':['text']}},
@@ -76,6 +78,7 @@ def ask(message, web=False, file_text=None, github_allowed=False):
     elif name=='csv_summary': output=coding_tools.csv_summary(args.get('text'))
     elif name=='base64_text': output=coding_tools.base64_text(args.get('text'),args.get('operation'))
     elif name=='inspect_url': output=coding_tools.inspect_url(args.get('url'))
+    elif name=='text_data_helper': output=more_tools.run(args.get('action'),args.get('text',''),args.get('option',''))
     elif name=='web_search':
      if private_context: output={'error':'Private file ya repo ki request mein web search band hai.'}
      else: web_used=True;output=tools.search(args.get('query',''))
