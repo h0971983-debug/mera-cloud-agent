@@ -1,0 +1,166 @@
+"""Build an APK from an Android project using only the official SDK and a JDK.
+
+No Gradle and no network: aapt2 -> javac -> d8 -> (optional apksigner) -> zipalign.
+The script is sent by the server, reads the project from a fixed folder, and writes
+the finished APK to a fixed output path. It never signs anything, because signing
+keys do not belong in a shared sandbox: the app installs only after the user signs
+it, either locally or later with their own uploaded key.
+"""
+import shlex
+
+# The SDK lives inside the snapshot; both paths can be moved with env vars so the
+# same code keeps working if the snapshot installs somewhere else.
+import os
+
+SDK_ROOT = os.environ.get('APK_SDK_ROOT', '/opt/android-sdk').rstrip('/')
+BUILD_TOOLS = SDK_ROOT + '/build-tools/36.0.0'
+PLATFORM = SDK_ROOT + '/platforms/android-36/android.jar'
+SNAPSHOT = os.environ.get('APK_BUILD_SNAPSHOT', 'agent-android-36')
+ROOT = '/tmp/agent-android'
+OUT = '/tmp/agent-apk/app.apk'
+APK_LIMIT = 50_000_000
+MIN_SDK = 24
+TARGET_SDK = 36
+
+LIMITS = {'max_files': 60, 'max_total_bytes': 400000, 'max_file_bytes': 200000}
+
+# Paths inside the project. Files elsewhere are ignored, so a stray file cannot
+# change where the build reads from.
+MANIFEST = 'AndroidManifest.xml'
+RES_DIR = 'res'
+JAVA_DIR = 'java'
+ASSETS_DIR = 'assets'
+
+BUILD_SCRIPT = r'''#!/bin/bash
+# Build a minimal Android APK without Gradle. Network is already blocked by the sandbox.
+set -euo pipefail
+BT="__BT__"; AJ="__AJ__"
+ROOT="__ROOT__"; OUT="__OUT__"
+cd "$ROOT"
+rm -rf /tmp/agent-build && mkdir -p /tmp/agent-build/classes /tmp/agent-build/dex "$(dirname "$OUT")" || exit 90
+if [ ! -x "$BT/aapt2" ]; then echo "Build tools missing in the snapshot."; exit 91; fi
+[ -f "__MANIFEST__" ] || { echo "AndroidManifest.xml missing. Expected /tmp/agent-android/AndroidManifest.xml"; exit 92; }
+COMPILE_ARGS=()
+[ -d "__RES__" ] && COMPILE_ARGS=(--dir "__RES__")
+if [ ${#COMPILE_ARGS[@]} -gt 0 ]; then
+  "$BT/aapt2" compile "${COMPILE_ARGS[@]}" -o /tmp/agent-build/res.zip || exit 93
+else
+  python3 - <<'PY'
+from zipfile import ZipFile
+ZipFile('/tmp/agent-build/res.zip','w').close()
+PY
+fi
+ASSET_ARGS=()
+[ -d "__ASSETS__" ] && ASSET_ARGS=(-A "__ASSETS__")
+"$BT/aapt2" link -o /tmp/agent-build/app.apk -I "$AJ" --manifest "__MANIFEST__" "${ASSET_ARGS[@]}" /tmp/agent-build/res.zip || exit 94
+mapfile -t SRC < <(find "__JAVA__" -name '*.java' 2>/dev/null | sort)
+if [ ${#SRC[@]} -gt 0 ]; then
+  javac -encoding UTF-8 -source 8 -target 8 -bootclasspath "$AJ" -d /tmp/agent-build/classes "${SRC[@]}" 2>&1 | grep -v 'bootstrap class path\|source value 8\|target value 8\|Obsolete\|suppress\|Recompile' || true
+  mapfile -t CLS < <(find /tmp/agent-build/classes -name '*.class')
+  if [ ${#CLS[@]} -eq 0 ]; then echo "Java code did not compile; see the messages above."; exit 95; fi
+  "$BT/d8" --release --min-api __MIN__ --lib "$AJ" --output /tmp/agent-build/dex "${CLS[@]}" || exit 96
+  python3 - "$OUT" <<'PY'
+import sys
+from zipfile import ZipFile, ZIP_DEFLATED
+with ZipFile(sys.argv[1], 'a') as z:
+    z.write('/tmp/agent-build/dex/classes.dex', 'classes.dex', compress_type=ZIP_DEFLATED)
+PY
+fi
+"$BT/zipalign" -f -P 16 4 /tmp/agent-build/app.apk /tmp/agent-build/aligned.apk || exit 97
+cp /tmp/agent-build/aligned.apk "$OUT" || exit 98
+ls -l "$OUT"
+'''
+
+
+class BuildError(ValueError):
+    pass
+
+
+def clean_relative(path, depth=0):
+    if not isinstance(path, str) or not path or len(path) > 160:
+        raise BuildError('File path invalid hai.')
+    if '\\' in path or path.startswith('/') or path.endswith('/'):
+        raise BuildError('File path invalid hai.')
+    segments = path.split('/')
+    if len(segments) > 8:
+        raise BuildError('Folder bohat gehri hai.')
+    for segment in segments:
+        if segment in ('', '.', '..') or len(segment) > 64:
+            raise BuildError('File path invalid hai.')
+        if not all(c.isascii() and (c.isalnum() or c in '_.-') for c in segment):
+            raise BuildError('File path mein sirf letters, numbers, _ . - chalte hain.')
+    return path
+
+
+def select_source(paths):
+    """Keep only the manifest, res/, assets/ and java/ files that the build needs."""
+    keep = []
+    for path in paths:
+        clean_relative(path)
+        if path == MANIFEST or path.startswith(RES_DIR + '/') or path.startswith(ASSETS_DIR + '/') or path.startswith(JAVA_DIR + '/'):
+            keep.append(path)
+    if MANIFEST not in keep:
+        raise BuildError('Project mein AndroidManifest.xml nahin hai.')
+    return sorted(keep)
+
+
+def build_script():
+    values = {
+        '__BT__': BUILD_TOOLS, '__AJ__': PLATFORM, '__ROOT__': ROOT, '__OUT__': OUT,
+        '__MANIFEST__': ROOT + '/' + MANIFEST, '__RES__': ROOT + '/' + RES_DIR,
+        '__ASSETS__': ROOT + '/' + ASSETS_DIR, '__JAVA__': ROOT + '/' + JAVA_DIR,
+        '__MIN__': str(MIN_SDK),
+    }
+    script = BUILD_SCRIPT
+    for key, value in values.items():
+        script = script.replace(key, shlex.quote(value) if key != '__MIN__' else value)
+    return script
+
+
+def plan(files):
+    """Validate the project before a sandbox is created."""
+    if not isinstance(files, dict) or not files:
+        raise BuildError('Project mein koi file nahin mili.')
+    keep = select_source(list(files))
+    if len(keep) > LIMITS['max_files']:
+        raise BuildError('Ek build mein 60 files tak jaati hain.')
+    total = 0
+    uploads = []
+    for path in keep:
+        content = files[path]
+        if not isinstance(content, str):
+            raise BuildError('File ka content text hona chahiye (binary abhi support nahin).')
+        data = content.encode('utf-8')
+        if len(data) > LIMITS['max_file_bytes']:
+            raise BuildError('Har file 200000 bytes tak honi chahiye.')
+        total += len(data)
+        if total > LIMITS['max_total_bytes']:
+            raise BuildError('Project 400000 bytes se bara hai; chhota project chunain.')
+        uploads.append((path, data))
+    return uploads, build_script()
+
+
+def build_apk(client, params_type):
+    """Create one sandbox, write the script, run it, and return the APK bytes."""
+    params = params_type(language='python', public=False, network_block_all=True, ttl_minutes=10,
+                         auto_stop_interval=5, auto_delete_interval=0, ephemeral=True,
+                         snapshot=SNAPSHOT, labels={'purpose': 'agent-apk-build'})
+    sandbox = None
+    try:
+        sandbox = client.create(params, timeout=60)
+        sandbox.fs.upload_file(build_script().encode('utf-8'), '/tmp/build_apk.sh', timeout=20)
+        result = sandbox.process.exec('bash /tmp/build_apk.sh', timeout=300)
+        output = str(result.result or '')[:8000]
+        if int(result.exit_code) != 0:
+            raise BuildError('Build fail hua (step code ' + str(result.exit_code) + ').\n' + output[-3000:])
+        data = sandbox.fs.download_file(OUT)
+        if not isinstance(data, (bytes, bytearray)) or not data:
+            raise BuildError('APK file sandbox se nahin mili.')
+        if len(data) > APK_LIMIT:
+            raise BuildError('Bani hui APK 50 MB se bari hai.')
+        if data[:2] != b'PK':
+            raise BuildError('Bani hui file APK format mein nahin hai.')
+        return bytes(data), output
+    finally:
+        if sandbox is not None:
+            client.delete(sandbox, timeout=60, wait=True)

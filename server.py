@@ -1,5 +1,5 @@
 """Small, gated demo agent. No shell, package installation, or arbitrary network access."""
-import ast,base64,binascii,datetime,hmac,json,math,operator,os,re,urllib.parse,urllib.request,urllib.error
+import ast,base64,binascii,datetime,io,hmac,json,math,operator,os,re,urllib.parse,urllib.request,urllib.error
 import uuid as uuid_mod
 import tools
 import integrations
@@ -17,7 +17,7 @@ from collections import deque
 from sandbox_trial.daytona_smoke import run as sandbox_smoke
 from sandbox_trial.python_runner import run_python
 from sandbox_trial.multilang_runner import run_code
-from sandbox_trial import project_runner
+from sandbox_trial import project_runner, apk_builder
 from http.server import ThreadingHTTPServer,BaseHTTPRequestHandler
 from pathlib import Path
 
@@ -381,6 +381,46 @@ class Handler(BaseHTTPRequestHandler):
    return self.send(502,{'error':'Sandbox run ya cleanup mukammal nahin hua. Daytona dashboard par sandbox check karein.'})
   finally:sandbox_lock.release()
 
+ def _workspace_build_apk(self,user,token,data):
+  """Build an APK from the saved project, then store it through the same quota
+  path as a user upload. Signing is never done here: no key enters the sandbox."""
+  if not APK_STORAGE_ENABLED:return self.send(404,{'error':'APK storage available nahin hai.'})
+  if not integrations.is_owner(user) and integrations.AUDIENCE in ('test_google','all_google'):
+   return self.send(403,{'error':'APK build filhaal sirf owner account ke liye hai.'})
+  project=data.get('project')
+  if not isinstance(project,str) or not project.strip():return self.send(400,{'error':'Pehle project chunain.'})
+  if not os.environ.get('DAYTONA_API_KEY'):return self.send(503,{'error':'Daytona key abhi set nahin hai.'})
+  if not apk_upload_lock.acquire(blocking=False):return self.send(429,{'error':'APK operation pehle se chal raha hai.'})
+  try:
+   try:listing=workspace_client.files(integrations.URL,integrations.PUBLIC_KEY,token,project)
+   except Exception:return self.send(503,{'error':'Project load nahin hua.'})
+   if not isinstance(listing,list) or not listing:return self.send(404,{'error':'Project mein koi file nahin hai.'})
+   files={}
+   for item in listing[:apk_builder.LIMITS['max_files']+20]:
+    name=item.get('path') if isinstance(item,dict) else None
+    if not isinstance(name,str):continue
+    try:rows=workspace_client.read_file(integrations.URL,integrations.PUBLIC_KEY,token,project,name)
+    except Exception:continue
+    if isinstance(rows,list) and len(rows)==1 and isinstance(rows[0].get('content'),str):
+     files[name]=rows[0]['content']
+   try:apk_builder.plan(files)
+   except apk_builder.BuildError as exc:return self.send(400,{'error':str(exc)})
+   client,params_type=_daytona()
+   try:apk_bytes,output=apk_builder.build_apk(client,params_type)
+   except apk_builder.BuildError as exc:
+    return self.send(502,{'error':'APK build nahin bana.','detail':str(exc)[:1500]})
+   secret=os.environ.get('QUOTA_SUPABASE_SECRET_KEY','')
+   ledger=apk_ledger.Ledger(integrations.URL,secret);objects=apk_storage_adapter.Storage(integrations.URL,secret)
+   name=data.get('name') or 'app'
+   if not isinstance(name,str):name='app'
+   name=re.sub(r'[^A-Za-z0-9_-]+','-',name).strip('-') or 'app'
+   try:object_id=apk_coordinator.upload_verified_stream(user['id'],project,(name[:60]+'.apk'),io.BytesIO(apk_bytes),len(apk_bytes),ledger,objects)
+   except apk_coordinator.LimitError:return self.send(413,{'error':'APK storage limit poori hai (50 MB per user, 500 MB total).'})
+   except apk_coordinator.PendingError:return self.send(503,{'error':'APK bani, lekin storage confirm nahin hui; quota cleanup zaroori hai.'})
+   except Exception:return self.send(503,{'error':'APK bani, lekin save nahin hui.'})
+   return self.send(200,{'ok':True,'id':object_id,'bytes':len(apk_bytes),'build_log':output[-800:]})
+  finally:apk_upload_lock.release()
+
  def do_POST(self):
   apk_path=urllib.parse.urlsplit(self.path).path
   if apk_path in ('/api/workspace/apk-upload','/api/workspace/apk-delete'):
@@ -408,7 +448,7 @@ class Handler(BaseHTTPRequestHandler):
    except apk_coordinator.PendingError:return self.send(503,{'error':'APK operation confirm nahin hua; quota cleanup check zaroori hai.'})
    except Exception:return self.send(503,{'error':'APK operation mukammal nahin hua.'})
    finally:apk_upload_lock.release()
-  if self.path in ('/api/workspace/projects','/api/workspace/files','/api/workspace/delete-file','/api/workspace/delete-project','/api/workspace/restore','/api/workspace/run'):
+  if self.path in ('/api/workspace/projects','/api/workspace/files','/api/workspace/delete-file','/api/workspace/delete-project','/api/workspace/restore','/api/workspace/run','/api/workspace/build-apk'):
    if not WORKSPACE_ENABLED:return self.send(404,{'error':'Workspace available nahin hai.'})
    user,token=self.identity()
    if not user or not token:return self.send(401,{'error':'Google login zaroori hai.'})
@@ -428,6 +468,8 @@ class Handler(BaseHTTPRequestHandler):
      return self.send(200,{'ok':True,'revision':revision})
     if self.path.endswith('/run'):
      return self._workspace_run(user,token,data)
+    if self.path.endswith('/build-apk'):
+     return self._workspace_build_apk(user,token,data)
     if self.path.endswith('/delete-project'):
      workspace_client.delete_project(integrations.URL,integrations.PUBLIC_KEY,token,data.get('project'))
      return self.send(200,{'ok':True})

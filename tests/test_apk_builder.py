@@ -1,0 +1,155 @@
+import subprocess, unittest
+
+from sandbox_trial import apk_builder as ab
+
+MANIFEST = '''<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.hello">
+  <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="36"/>
+  <application android:label="Hello" android:hasCode="true">
+    <activity android:name=".MainActivity" android:exported="true">
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN"/>
+        <category android:name="android.intent.category.LAUNCHER"/>
+      </intent-filter>
+    </activity>
+  </application>
+</manifest>
+'''
+ACTIVITY = '''package com.example.hello;
+import android.app.Activity;
+import android.os.Bundle;
+import android.widget.TextView;
+public class MainActivity extends Activity {
+  @Override protected void onCreate(Bundle state) {
+    super.onCreate(state);
+    TextView view = new TextView(this);
+    view.setText("Hello from the agent sandbox");
+    setContentView(view);
+  }
+}
+'''
+STRINGS = '<?xml version="1.0" encoding="utf-8"?>\n<resources><string name="app_name">Hello</string></resources>\n'
+
+
+def project():
+    return {
+        'AndroidManifest.xml': MANIFEST,
+        'res/values/strings.xml': STRINGS,
+        'java/com/example/hello/MainActivity.java': ACTIVITY,
+        'notes/readme.txt': 'ignored, not part of the build',
+    }
+
+
+class PlanTests(unittest.TestCase):
+    def test_only_build_inputs_are_sent(self):
+        uploads, script = ab.plan(project())
+        paths = [p for p, _ in uploads]
+        self.assertEqual(paths, ['AndroidManifest.xml', 'java/com/example/hello/MainActivity.java', 'res/values/strings.xml'])
+        self.assertNotIn('notes/readme.txt', paths)
+
+    def test_script_is_valid_bash(self):
+        _, script = ab.plan(project())
+        run = subprocess.run(['bash', '-n'], input=script, text=True, capture_output=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+
+    def test_script_paths_are_fixed_and_quoted(self):
+        _, script = ab.plan(project())
+        self.assertIn('BT="' + ab.BUILD_TOOLS + '"', script)
+        self.assertIn(' "$BT/aapt2" ', script)
+        # No user-supplied file name is ever pasted into the script: paths come from
+        # the fixed ROOT plus a validated relative path that starts with a known folder.
+        self.assertNotIn('MainActivity', script.split('find')[0])
+
+    def test_manifest_is_required(self):
+        files = project(); files.pop('AndroidManifest.xml')
+        with self.assertRaises(ab.BuildError):
+            ab.plan(files)
+
+    def test_uploaded_files_must_be_text_and_small(self):
+        files = project(); files['java/A.java'] = 'x' * 200001
+        with self.assertRaises(ab.BuildError):
+            ab.plan(files)
+        files = project(); files['java/A.java'] = b'PK\x03\x04'
+        with self.assertRaises(ab.BuildError):
+            ab.plan(files)
+
+    def test_unsafe_paths_are_refused(self):
+        for bad in ('java/../../../etc/passwd', '/java/A.java', 'java/a b.java', 'java/x;rm.java'):
+            files = project(); files[bad] = 'class A{}'
+            with self.assertRaises(ab.BuildError):
+                ab.plan(files)
+
+
+class FakeFs:
+    def __init__(self, data):
+        self.data = data
+        self.uploads = []
+    def upload_file(self, content, path, timeout):
+        self.uploads.append((path, content))
+    def download_file(self, path):
+        return self.data
+
+
+class FakeProcess:
+    def __init__(self, code, output='built'):
+        self.code = code
+        self.output = output
+    def exec(self, command, timeout):
+        class R:
+            exit_code = self.code
+            result = self.output
+        return R()
+
+
+class FakeSandbox:
+    def __init__(self, fs, process):
+        self.fs = fs
+        self.process = process
+
+
+class FakeClient:
+    def __init__(self, sandbox):
+        self.sandbox = sandbox
+        self.deleted = []
+    def create(self, params, timeout):
+        return self.sandbox
+    def delete(self, sandbox, timeout, wait):
+        self.deleted.append(True)
+
+
+class BuildTests(unittest.TestCase):
+    def test_build_uses_the_android_snapshot_and_sdk_paths(self):
+        seen = {}
+        class Client(FakeClient):
+            def create(self, params, timeout):
+                seen.update(params)
+                return self.sandbox
+        client = Client(FakeSandbox(FakeFs(b'PK'), FakeProcess(0)))
+        ab.build_apk(client, lambda **kw: kw)
+        self.assertEqual(seen['snapshot'], ab.SNAPSHOT)
+        self.assertTrue(ab.PLATFORM.startswith(ab.SDK_ROOT))
+        script = ab.build_script()
+        self.assertIn(ab.BUILD_TOOLS, script)
+
+    def test_success_returns_apk_and_deletes_sandbox(self):
+        client = FakeClient(FakeSandbox(FakeFs(b'PK\x03\x04rest'), FakeProcess(0)))
+        data, output = ab.build_apk(client, lambda **kw: kw)
+        self.assertEqual(data, b'PK\x03\x04rest')
+        self.assertTrue(client.deleted)
+
+    def test_failure_surfaces_step_code_and_still_deletes(self):
+        client = FakeClient(FakeSandbox(FakeFs(b''), FakeProcess(95, 'error: cannot find symbol')))
+        with self.assertRaises(ab.BuildError) as ctx:
+            ab.build_apk(client, lambda **kw: kw)
+        self.assertIn('95', str(ctx.exception))
+        self.assertTrue(client.deleted)
+
+    def test_non_apk_output_is_refused(self):
+        client = FakeClient(FakeSandbox(FakeFs(b'not-a-zip'), FakeProcess(0)))
+        with self.assertRaises(ab.BuildError):
+            ab.build_apk(client, lambda **kw: kw)
+        self.assertTrue(client.deleted)
+
+
+if __name__ == '__main__':
+    unittest.main()
