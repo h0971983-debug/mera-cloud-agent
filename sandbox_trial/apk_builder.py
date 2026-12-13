@@ -36,7 +36,7 @@ BUILD_SCRIPT = r'''#!/bin/bash
 set -euo pipefail
 BT="__BT__"; AJ="__AJ__"
 ROOT="__ROOT__"; OUT="__OUT__"
-cd "$ROOT"
+cd "$ROOT" || { echo "Project folder $ROOT missing: the files were not uploaded."; exit 92; }
 rm -rf /tmp/agent-build && mkdir -p /tmp/agent-build/classes /tmp/agent-build/dex "$(dirname "$OUT")" || exit 90
 if [ ! -x "$BT/aapt2" ]; then echo "Build tools missing in the snapshot."; exit 91; fi
 [ -f "__MANIFEST__" ] || { echo "AndroidManifest.xml missing. Expected /tmp/agent-android/AndroidManifest.xml"; exit 92; }
@@ -140,15 +140,26 @@ def plan(files):
     return uploads, build_script()
 
 
-def build_apk(client, params_type):
-    """Create one sandbox, write the script, run it, and return the APK bytes."""
+def build_apk(client, params_type, files):
+    """Create one sandbox, upload the project, run the build, return the APK bytes.
+
+    `files` is the same mapping that plan() validated, so nothing reaches the
+    sandbox that was not checked first.
+    """
+    uploads, script = plan(files)
     params = params_type(language='python', public=False, network_block_all=True, ttl_minutes=10,
                          auto_stop_interval=5, auto_delete_interval=0, ephemeral=True,
                          snapshot=SNAPSHOT, labels={'purpose': 'agent-apk-build'})
     sandbox = None
     try:
-        sandbox = client.create(params, timeout=60)
-        sandbox.fs.upload_file(build_script().encode('utf-8'), '/tmp/build_apk.sh', timeout=20)
+        sandbox = client.create(params, timeout=90)
+        # The project folder must exist before the script runs: build.sh refuses to
+        # continue without it, so the failure is loud instead of building nothing.
+        directories = sorted({ROOT} | {ROOT + '/' + path.rsplit('/', 1)[0] for path, _ in uploads if '/' in path})
+        sandbox.process.exec('mkdir -p ' + ' '.join(shlex.quote(d) for d in directories), timeout=30)
+        for path, data in uploads:
+            sandbox.fs.upload_file(data, ROOT + '/' + path, timeout=30)
+        sandbox.fs.upload_file(script.encode('utf-8'), '/tmp/build_apk.sh', timeout=20)
         result = sandbox.process.exec('bash /tmp/build_apk.sh', timeout=300)
         output = str(result.result or '')[:8000]
         if int(result.exit_code) != 0:

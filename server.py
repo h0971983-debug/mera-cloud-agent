@@ -406,7 +406,7 @@ class Handler(BaseHTTPRequestHandler):
    try:apk_builder.plan(files)
    except apk_builder.BuildError as exc:return self.send(400,{'error':str(exc)})
    client,params_type=_daytona()
-   try:apk_bytes,output=apk_builder.build_apk(client,params_type)
+   try:apk_bytes,output=apk_builder.build_apk(client,params_type,files)
    except apk_builder.BuildError as exc:
     return self.send(502,{'error':'APK build nahin bana.','detail':str(exc)[:1500]})
    except Exception as exc:

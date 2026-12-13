@@ -117,7 +117,28 @@ class FakeClient:
         self.deleted.append(True)
 
 
+PROJECT_FILES = {
+    'AndroidManifest.xml': '<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="a.b"><application/></manifest>',
+    'res/values/strings.xml': '<?xml version="1.0" encoding="utf-8"?>\n<resources/>\n',
+    'java/com/example/hello/MainActivity.java': 'package com.example.hello; public class MainActivity {}',
+    'notes.txt': 'ignored',
+}
+
+
 class BuildTests(unittest.TestCase):
+    def test_build_uploads_the_project_files_before_running(self):
+        fs = FakeFs(b'PK\x03\x04apk')
+        client = FakeClient(FakeSandbox(fs, FakeProcess(0)))
+        ab.build_apk(client, lambda **kw: kw, PROJECT_FILES)
+        uploaded = [p for p, _ in fs.uploads]
+        self.assertIn('/tmp/agent-android/AndroidManifest.xml', uploaded)
+        self.assertIn('/tmp/agent-android/res/values/strings.xml', uploaded)
+        self.assertIn('/tmp/agent-android/java/com/example/hello/MainActivity.java', uploaded)
+        self.assertNotIn('/tmp/agent-android/notes.txt', uploaded)
+        commands = [c for c in client.calls if isinstance(c, str)] if hasattr(client, 'calls') else []
+        mkdirs = [c for c in fs.uploads if c[0] == '/tmp/build_apk.sh']
+        self.assertTrue(mkdirs, 'the build script must be uploaded')
+
     def test_build_uses_the_android_snapshot_and_sdk_paths(self):
         seen = {}
         class Client(FakeClient):
@@ -125,7 +146,7 @@ class BuildTests(unittest.TestCase):
                 seen.update(params)
                 return self.sandbox
         client = Client(FakeSandbox(FakeFs(b'PK'), FakeProcess(0)))
-        ab.build_apk(client, lambda **kw: kw)
+        ab.build_apk(client, lambda **kw: kw, PROJECT_FILES)
         self.assertEqual(seen['snapshot'], ab.SNAPSHOT)
         self.assertTrue(ab.PLATFORM.startswith(ab.SDK_ROOT))
         script = ab.build_script()
@@ -133,21 +154,21 @@ class BuildTests(unittest.TestCase):
 
     def test_success_returns_apk_and_deletes_sandbox(self):
         client = FakeClient(FakeSandbox(FakeFs(b'PK\x03\x04rest'), FakeProcess(0)))
-        data, output = ab.build_apk(client, lambda **kw: kw)
+        data, output = ab.build_apk(client, lambda **kw: kw, PROJECT_FILES)
         self.assertEqual(data, b'PK\x03\x04rest')
         self.assertTrue(client.deleted)
 
     def test_failure_surfaces_step_code_and_still_deletes(self):
         client = FakeClient(FakeSandbox(FakeFs(b''), FakeProcess(95, 'error: cannot find symbol')))
         with self.assertRaises(ab.BuildError) as ctx:
-            ab.build_apk(client, lambda **kw: kw)
+            ab.build_apk(client, lambda **kw: kw, PROJECT_FILES)
         self.assertIn('95', str(ctx.exception))
         self.assertTrue(client.deleted)
 
     def test_non_apk_output_is_refused(self):
         client = FakeClient(FakeSandbox(FakeFs(b'not-a-zip'), FakeProcess(0)))
         with self.assertRaises(ab.BuildError):
-            ab.build_apk(client, lambda **kw: kw)
+            ab.build_apk(client, lambda **kw: kw, PROJECT_FILES)
         self.assertTrue(client.deleted)
 
 
