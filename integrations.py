@@ -17,9 +17,13 @@ def user_for_token(token):
   return data if data.get('email','').lower()==OWNER and data.get('email_confirmed_at') and 'google' in data.get('app_metadata',{}).get('providers',[]) and data.get('id') else None
  except (urllib.error.URLError,TimeoutError,ValueError): return None
 
-def history(token,method='GET',records=None):
+def valid_conversation(value):
+ return value=='legacy' or (isinstance(value,str) and bool(re.fullmatch(r'[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}',value)))
+
+def history(token,method='GET',records=None,conversation='legacy'):
+ if not valid_conversation(conversation):raise ValueError('Invalid conversation')
  target=URL+'/rest/v1/agent_messages'
- if method=='GET': target+='?select=role,content,created_at&order=id.desc&limit=40'
+ if method=='GET': target+='?select=role,content,created_at&order=id.desc&limit=40&conversation_id='+('is.null' if conversation=='legacy' else 'eq.'+conversation)
  if method=='DELETE':
   if not isinstance(records,str) or not re.fullmatch(r'[0-9a-fA-F-]{36}',records): raise ValueError('Invalid owner')
   target+='?owner_id=eq.'+records;records=None
@@ -29,6 +33,17 @@ def history(token,method='GET',records=None):
  with urllib.request.urlopen(req,timeout=10) as resp:
   raw=resp.read(300000)
   return json.loads(raw) if raw else []
+
+def conversations(token):
+ target=URL+'/rest/v1/agent_messages?select=conversation_id,created_at&order=id.desc&limit=500'
+ req=urllib.request.Request(target,headers={'apikey':PUBLIC_KEY,'Authorization':'Bearer '+token})
+ with urllib.request.urlopen(req,timeout=10) as resp:data=json.loads(resp.read(300000))
+ found=[];seen=set()
+ for row in data:
+  cid=row.get('conversation_id') or 'legacy'
+  if valid_conversation(cid) and cid not in seen:
+   seen.add(cid);found.append({'id':cid,'updated':row.get('created_at')})
+ return found
 
 def github_read(path=''):
  if not GH_TOKEN: return {'error':'GitHub read-only access abhi configure nahin hai.'}
