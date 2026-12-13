@@ -114,3 +114,22 @@ revoke all on function public.workspace_delete_file(uuid,text,uuid) from public,
 revoke all on function public.workspace_delete_project(uuid) from public, anon, authenticated;
 grant execute on function public.workspace_delete_file(uuid,text,uuid) to authenticated;
 grant execute on function public.workspace_delete_project(uuid) to authenticated;
+
+-- Version history for undo (mirrors live migration workspace_file_history).
+create table public.workspace_file_history (
+  project_id uuid not null,
+  owner_id uuid not null,
+  path text not null,
+  revision uuid not null,
+  content text not null,
+  saved_at timestamptz not null default now(),
+  primary key (project_id, path, revision),
+  foreign key (project_id, owner_id) references public.workspace_projects(id, owner_id) on delete cascade
+);
+create index workspace_file_history_owner on public.workspace_file_history(owner_id, project_id, path, saved_at desc);
+alter table public.workspace_file_history enable row level security;
+revoke all on public.workspace_file_history from public, anon, authenticated;
+grant select on public.workspace_file_history to authenticated;
+create policy workspace_file_history_read_own on public.workspace_file_history for select to authenticated using (owner_id = auth.uid());
+-- workspace_save_file now stores the previous version, workspace_restore_file re-applies
+-- one stored version with the same stale-write protection, workspace_list_history lists 20.

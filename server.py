@@ -271,13 +271,16 @@ class Handler(BaseHTTPRequestHandler):
    except Exception:
     if headers_sent:self.close_connection=True;return
     return self.send(503,{'error':'APK load nahin hui.'})
-  if path in ('/api/workspace/projects','/api/workspace/files','/api/workspace/file'):
+  if path in ('/api/workspace/projects','/api/workspace/files','/api/workspace/file','/api/workspace/history'):
    if not WORKSPACE_ENABLED:return self.send(404,{'error':'Workspace available nahin hai.'})
    user,token=self.identity()
    if not user or not token:return self.send(401,{'error':'Google login zaroori hai.'})
    try:
     if path.endswith('/projects'):return self.send(200,{'projects':workspace_client.projects(integrations.URL,integrations.PUBLIC_KEY,token)})
     project=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get('project',[''])[0]
+    if path.endswith('/history'):
+     name=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get('path',[''])[0]
+     return self.send(200,{'history':workspace_client.list_history(integrations.URL,integrations.PUBLIC_KEY,token,project,name)})
     if path.endswith('/file'):
      name=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get('path',[''])[0]
      return self.send(200,{'files':workspace_client.read_file(integrations.URL,integrations.PUBLIC_KEY,token,project,name)})
@@ -333,7 +336,7 @@ class Handler(BaseHTTPRequestHandler):
    except apk_coordinator.PendingError:return self.send(503,{'error':'APK operation confirm nahin hua; quota cleanup check zaroori hai.'})
    except Exception:return self.send(503,{'error':'APK operation mukammal nahin hua.'})
    finally:apk_upload_lock.release()
-  if self.path in ('/api/workspace/projects','/api/workspace/files','/api/workspace/delete-file','/api/workspace/delete-project'):
+  if self.path in ('/api/workspace/projects','/api/workspace/files','/api/workspace/delete-file','/api/workspace/delete-project','/api/workspace/restore'):
    if not WORKSPACE_ENABLED:return self.send(404,{'error':'Workspace available nahin hai.'})
    user,token=self.identity()
    if not user or not token:return self.send(401,{'error':'Google login zaroori hai.'})
@@ -348,6 +351,9 @@ class Handler(BaseHTTPRequestHandler):
     if self.path.endswith('/delete-file'):
      workspace_client.delete_file(integrations.URL,integrations.PUBLIC_KEY,token,data.get('project'),data.get('path'),data.get('expected'))
      return self.send(200,{'ok':True})
+    if self.path.endswith('/restore'):
+     revision=workspace_client.restore_file(integrations.URL,integrations.PUBLIC_KEY,token,data.get('project'),data.get('path'),data.get('expected'),data.get('restore'))
+     return self.send(200,{'ok':True,'revision':revision})
     if self.path.endswith('/delete-project'):
      workspace_client.delete_project(integrations.URL,integrations.PUBLIC_KEY,token,data.get('project'))
      return self.send(200,{'ok':True})

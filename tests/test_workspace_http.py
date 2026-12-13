@@ -42,3 +42,33 @@ class WorkspaceHTTPTests(unittest.TestCase):
  def test_read_failure_does_not_expose_details(self):
   with patch.object(server,'WORKSPACE_ENABLED',True),patch.object(server.Handler,'identity',return_value=({'id':'verified'},'user-token')),patch.object(server.workspace_client,'files',side_effect=RuntimeError('private secret')):
    status,data=self.request('/api/workspace/files?project='+PROJECT);self.assertEqual(status,503);self.assertNotIn('private secret',str(data))
+
+class HistoryHTTPTests(unittest.TestCase):
+ def setUp(self):
+  self.http=server.ThreadingHTTPServer(('127.0.0.1',0),server.Handler);threading.Thread(target=self.http.serve_forever,daemon=True).start();self.base='http://127.0.0.1:%s'%self.http.server_port
+ def tearDown(self):self.http.shutdown();self.http.server_close()
+ def request(self,path,data=None,method='POST'):
+  req=urllib.request.Request(self.base+path,data=json.dumps(data).encode() if data is not None else None,headers={'Content-Type':'application/json'},method=method)
+  try:
+   with urllib.request.urlopen(req,timeout=5) as r:return r.status,json.load(r)
+  except urllib.error.HTTPError as e:return e.code,json.load(e)
+ def test_history_lists_only_via_user_token(self):
+  with patch.object(server,'WORKSPACE_ENABLED',True),patch.object(server.Handler,'identity',return_value=({'id':'u'},'user-token')),patch.object(server.workspace_client,'list_history',return_value=[{'revision':PROJECT,'saved_at':'2026-01-01','bytes':4}]) as db:
+   status,data=self.request('/api/workspace/history?project='+PROJECT+'&path=main.py',method='GET')
+  self.assertEqual(status,200);self.assertEqual(len(data['history']),1)
+  self.assertEqual(db.call_args.args[2],'user-token')
+ def test_history_requires_login(self):
+  with patch.object(server,'WORKSPACE_ENABLED',True),patch.object(server.Handler,'identity',return_value=(None,None)),patch.object(server.workspace_client,'list_history') as db:
+   self.assertEqual(self.request('/api/workspace/history?project='+PROJECT+'&path=main.py',method='GET')[0],401);db.assert_not_called()
+ def test_restore_uses_user_token_and_expected_revision(self):
+  with patch.object(server,'WORKSPACE_ENABLED',True),patch.object(server.Handler,'identity',return_value=({'id':'u'},'user-token')),patch.object(server.workspace_client,'restore_file',return_value=PROJECT) as restore:
+   status,data=self.request('/api/workspace/restore',{'project':PROJECT,'path':'main.py','expected':PROJECT,'restore':PROJECT})
+  self.assertEqual(status,200);self.assertTrue(data['ok'])
+  args=restore.call_args.args
+  self.assertEqual(args[2],'user-token')
+  self.assertEqual(args[5],PROJECT)
+ def test_restore_rejects_stale_revision_with_conflict(self):
+  stale=server.urllib.error.HTTPError('u',409,'conflict',{},None)
+  with patch.object(server,'WORKSPACE_ENABLED',True),patch.object(server.Handler,'identity',return_value=({'id':'u'},'user-token')),patch.object(server.workspace_client,'restore_file',side_effect=stale):
+   status,data=self.request('/api/workspace/restore',{'project':PROJECT,'path':'main.py','expected':PROJECT,'restore':PROJECT})
+  self.assertEqual(status,409)

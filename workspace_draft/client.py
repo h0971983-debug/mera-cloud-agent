@@ -42,3 +42,12 @@ def delete_file(url,key,token,project,path,expected):
 
 def delete_project(url,key,token,project):
     return _request(url,key,token,'rpc/workspace_delete_project','POST',{'p_project':_uuid(project)})
+
+def list_history(url,key,token,project,path):
+    project,path=_uuid(project),clean_path(path)
+    return _request(url,key,token,'rpc/workspace_list_history','POST',{'p_project':project,'p_path':path})
+
+def restore_file(url,key,token,project,path,expected,restore):
+    project,path=_uuid(project),clean_path(path)
+    expected,restore=_uuid(expected),_uuid(restore)
+    return _request(url,key,token,'rpc/workspace_restore_file','POST',{'p_project':project,'p_path':path,'p_expected':expected,'p_restore':restore})
