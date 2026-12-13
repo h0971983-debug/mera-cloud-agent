@@ -122,3 +122,76 @@ class BuildRouteTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class SetupCheckTests(unittest.TestCase):
+    def setUp(self):
+        self.http = server.ThreadingHTTPServer(('127.0.0.1', 0), server.Handler)
+        threading.Thread(target=self.http.serve_forever, daemon=True).start()
+        self.base = 'http://127.0.0.1:%s' % self.http.server_port
+
+    def tearDown(self):
+        self.http.shutdown(); self.http.server_close()
+
+    def post(self, data=None):
+        req = urllib.request.Request(self.base + '/api/workspace/apk-check', data=json.dumps(data or {}).encode(),
+                                     headers={'Content-Type': 'application/json', 'Authorization': 'Bearer t'}, method='POST')
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r: return r.status, json.load(r)
+        except urllib.error.HTTPError as e: return e.code, json.load(e)
+
+    def test_missing_daytona_key_is_named(self):
+        with patch.object(server, 'WORKSPACE_ENABLED', True), \
+             patch.object(server.integrations, 'AUDIENCE', 'test_google'), patch.object(server.integrations, 'is_owner', return_value=True), \
+             patch.object(server.Handler, 'identity', return_value=({'id': 'u'}, 't')), \
+             patch.dict(os.environ, {}, clear=False):
+            os.environ.pop('DAYTONA_API_KEY', None)
+            status, data = self.post()
+        self.assertEqual(status, 400)
+        self.assertEqual(data['code'], 'no_key')
+
+    def test_bad_key_and_missing_snapshot_are_named(self):
+        AuthError = type('DaytonaAuthenticationError', (Exception,), {})
+        for exc, code in ((AuthError, 'daytona_auth'), (Exception, 'snapshot')):
+            with patch.object(server, 'WORKSPACE_ENABLED', True), \
+                 patch.object(server.integrations, 'AUDIENCE', 'test_google'), \
+                 patch.object(server.integrations, 'is_owner', return_value=True), \
+                 patch.object(server.Handler, 'identity', return_value=({'id': 'u'}, 't')), \
+                 patch.dict(os.environ, {'DAYTONA_API_KEY': 'x'}), \
+                 patch.object(server, '_daytona', side_effect=exc('snapshot not found' if exc is Exception else 'Invalid credentials')):
+                status, data = self.post()
+                self.assertEqual(status, 400)
+                self.assertEqual(data['code'], code)
+
+    def test_good_setup_reports_each_piece(self):
+        report = {'snapshot': 'agent-android-sdk', 'sandbox': True, 'aapt2': True, 'java': True, 'details': 'ok'}
+        with patch.object(server, 'WORKSPACE_ENABLED', True), \
+             patch.object(server.integrations, 'AUDIENCE', 'test_google'), \
+             patch.object(server.integrations, 'is_owner', return_value=True), \
+             patch.object(server.Handler, 'identity', return_value=({'id': 'u'}, 't')), \
+             patch.dict(os.environ, {'DAYTONA_API_KEY': 'x'}), \
+             patch.object(server, '_daytona', return_value=(object(), object())), \
+             patch.object(server.apk_builder, 'diagnose', return_value=report):
+            status, data = self.post()
+        self.assertEqual(status, 200)
+        self.assertTrue(data['ok'])
+
+    def test_build_reports_daytona_auth_instead_of_vague_error(self):
+        with patch.object(server, 'WORKSPACE_ENABLED', True), patch.object(server, 'APK_STORAGE_ENABLED', True), \
+             patch.object(server.Handler, 'identity', return_value=({'id': 'u'}, 't')), \
+             patch.object(server.integrations, 'AUDIENCE', 'test_google'), \
+             patch.object(server.integrations, 'is_owner', return_value=True), \
+             patch.dict(os.environ, {'DAYTONA_API_KEY': 'x', 'QUOTA_SUPABASE_SECRET_KEY': 'sb_secret_fake'}), \
+             patch.object(server.integrations, 'URL', 'https://example.supabase.co'), \
+             patch.object(server.workspace_client, 'files', return_value=[{'path': 'AndroidManifest.xml'}]), \
+             patch.object(server.workspace_client, 'read_file', return_value=[{'path': 'AndroidManifest.xml', 'content': MANIFEST, 'revision': PROJECT}]), \
+             patch.object(server, '_daytona', return_value=(object(), object())), \
+             patch.object(server.apk_builder, 'build_apk', side_effect=type('DaytonaAuthenticationError', (Exception,), {})('Invalid credentials')):
+            req = urllib.request.Request(self.base + '/api/workspace/build-apk', data=json.dumps({'project': PROJECT}).encode(),
+                                         headers={'Content-Type': 'application/json', 'Authorization': 'Bearer t'}, method='POST')
+            try:
+                with urllib.request.urlopen(req, timeout=10) as r: status, data = r.status, json.load(r)
+            except urllib.error.HTTPError as e: status, data = e.code, json.load(e)
+        self.assertEqual(status, 502)
+        self.assertEqual(data['code'], 'daytona_auth')
+        self.assertIn('DAYTONA_API_KEY', data['error'])

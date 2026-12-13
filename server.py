@@ -409,6 +409,15 @@ class Handler(BaseHTTPRequestHandler):
    try:apk_bytes,output=apk_builder.build_apk(client,params_type)
    except apk_builder.BuildError as exc:
     return self.send(502,{'error':'APK build nahin bana.','detail':str(exc)[:1500]})
+   except Exception as exc:
+    # Say which setup piece is wrong instead of a vague failure.
+    name=type(exc).__name__
+    text=str(exc).lower()
+    if 'auth' in name.lower() or 'credential' in text or 'unauthor' in text:
+     return self.send(502,{'error':'Daytona key ghalat hai. Render mein DAYTONA_API_KEY check karein.', 'code':'daytona_auth'})
+    if 'not found' in text or 'snapshot' in text:
+     return self.send(502,{'error':'Build snapshot nahin mila. Render mein APK_BUILD_SNAPSHOT='+apk_builder.SNAPSHOT+' check karein.', 'code':'snapshot'})
+    return self.send(502,{'error':'Sandbox tayyar nahin hua.','code':'sandbox','detail':name})
    secret=os.environ.get('QUOTA_SUPABASE_SECRET_KEY','')
    ledger=apk_ledger.Ledger(integrations.URL,secret);objects=apk_storage_adapter.Storage(integrations.URL,secret)
    name=data.get('name') or 'app'
@@ -420,6 +429,24 @@ class Handler(BaseHTTPRequestHandler):
    except Exception:return self.send(503,{'error':'APK bani, lekin save nahin hui.'})
    return self.send(200,{'ok':True,'id':object_id,'bytes':len(apk_bytes),'build_log':output[-800:]})
   finally:apk_upload_lock.release()
+
+ def _apk_check(self,user):
+  """One-click setup check: is the Daytona key, the snapshot and the SDK inside it OK?"""
+  if not integrations.is_owner(user) and integrations.AUDIENCE in ('test_google','all_google'):
+   return self.send(403,{'error':'Ye check sirf owner account ke liye hai.'})
+  if not os.environ.get('DAYTONA_API_KEY'):return self.send(400,{'error':'Render mein DAYTONA_API_KEY set nahin hai.','code':'no_key'})
+  try:
+   client,params_type=_daytona()
+   report=apk_builder.diagnose(client,params_type)
+  except Exception as exc:
+   name=type(exc).__name__;text=str(exc).lower()
+   if 'auth' in name.lower() or 'credential' in text:
+    return self.send(400,{'error':'Daytona key ghalat hai (Render DAYTONA_API_KEY).','code':'daytona_auth'})
+   if 'not found' in text or 'snapshot' in text:
+    return self.send(400,{'error':'Snapshot "'+apk_builder.SNAPSHOT+'" nahin mila. Render mein APK_BUILD_SNAPSHOT check karein.','code':'snapshot'})
+   return self.send(400,{'error':'Sandbox nahin bana.','code':'sandbox','detail':name})
+  ok=report['sandbox'] and report['aapt2'] and report['java']
+  return self.send(200,{'ok':ok,'report':report})
 
  def do_POST(self):
   apk_path=urllib.parse.urlsplit(self.path).path
@@ -448,7 +475,7 @@ class Handler(BaseHTTPRequestHandler):
    except apk_coordinator.PendingError:return self.send(503,{'error':'APK operation confirm nahin hua; quota cleanup check zaroori hai.'})
    except Exception:return self.send(503,{'error':'APK operation mukammal nahin hua.'})
    finally:apk_upload_lock.release()
-  if self.path in ('/api/workspace/projects','/api/workspace/files','/api/workspace/delete-file','/api/workspace/delete-project','/api/workspace/restore','/api/workspace/run','/api/workspace/build-apk'):
+  if self.path in ('/api/workspace/projects','/api/workspace/files','/api/workspace/delete-file','/api/workspace/delete-project','/api/workspace/restore','/api/workspace/run','/api/workspace/build-apk','/api/workspace/apk-check'):
    if not WORKSPACE_ENABLED:return self.send(404,{'error':'Workspace available nahin hai.'})
    user,token=self.identity()
    if not user or not token:return self.send(401,{'error':'Google login zaroori hai.'})
@@ -470,6 +497,8 @@ class Handler(BaseHTTPRequestHandler):
      return self._workspace_run(user,token,data)
     if self.path.endswith('/build-apk'):
      return self._workspace_build_apk(user,token,data)
+    if self.path.endswith('/apk-check'):
+     return self._apk_check(user)
     if self.path.endswith('/delete-project'):
      workspace_client.delete_project(integrations.URL,integrations.PUBLIC_KEY,token,data.get('project'))
      return self.send(200,{'ok':True})

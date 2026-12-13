@@ -15,7 +15,7 @@ import os
 SDK_ROOT = os.environ.get('APK_SDK_ROOT', '/opt/android-sdk').rstrip('/')
 BUILD_TOOLS = SDK_ROOT + '/build-tools/36.0.0'
 PLATFORM = SDK_ROOT + '/platforms/android-36/android.jar'
-SNAPSHOT = os.environ.get('APK_BUILD_SNAPSHOT', 'agent-android-36')
+SNAPSHOT = os.environ.get('APK_BUILD_SNAPSHOT', 'agent-android-sdk')
 ROOT = '/tmp/agent-android'
 OUT = '/tmp/agent-apk/app.apk'
 APK_LIMIT = 50_000_000
@@ -164,3 +164,33 @@ def build_apk(client, params_type):
     finally:
         if sandbox is not None:
             client.delete(sandbox, timeout=60, wait=True)
+
+
+def diagnose(client, params_type):
+    """Create one short-lived sandbox from the build snapshot and report what is
+    inside it. Used by the setup-check button so failures are not silent."""
+    report = {'snapshot': SNAPSHOT, 'sdk_root': SDK_ROOT, 'sandbox': False,
+              'aapt2': False, 'java': False, 'details': ''}
+    params = params_type(language='python', public=False, network_block_all=True, ttl_minutes=5,
+                         auto_stop_interval=2, auto_delete_interval=0, ephemeral=True,
+                         snapshot=SNAPSHOT, labels={'purpose': 'agent-apk-check'})
+    sandbox = None
+    try:
+        sandbox = client.create(params, timeout=90)
+        report['sandbox'] = True
+        command = ('echo "--- sdk"; ls -d %s 2>/dev/null; '
+                   'echo "--- aapt2"; test -x "%s/aapt2" && "%s/aapt2" version 2>&1 | head -1 || echo MISSING; '
+                   'echo "--- java"; javac -version 2>&1 | head -1 || echo MISSING' %
+                   (SDK_ROOT, BUILD_TOOLS, BUILD_TOOLS))
+        result = sandbox.process.exec(command, timeout=60)
+        text = str(result.result or '')
+        report['details'] = text[:2000]
+        report['aapt2'] = 'MISSING' not in text.split('--- aapt2')[-1].split('---')[0]
+        report['java'] = 'MISSING' not in text.split('--- java')[-1]
+        return report
+    finally:
+        if sandbox is not None:
+            try:
+                client.delete(sandbox, timeout=60, wait=True)
+            except Exception:
+                pass
