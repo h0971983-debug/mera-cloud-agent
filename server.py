@@ -6,6 +6,7 @@ from syntax_checker import check_python_syntax
 from data_checks import check_json,text_sha256
 import coding_tools
 import more_tools
+import advanced_checks
 import threading,time
 from sandbox_trial.daytona_smoke import run as sandbox_smoke
 from sandbox_trial.python_runner import run_python
@@ -34,6 +35,9 @@ def calculate(expr):
  return walk(ast.parse(expr,mode='eval').body)
 TOOLS=[{'functionDeclarations':[{'name':'calculate','description':'Calculate basic arithmetic. Supports +, -, *, /, %, parentheses; no powers.','parameters':{'type':'object','properties':{'expression':{'type':'string'}},'required':['expression']}},{'name':'current_time_utc','description':'Get the current UTC time.','parameters':{'type':'object','properties':{}}}]}]
 TOOLS[0]['functionDeclarations'] += [
+ {'name':'python_static_analysis','description':'Analyze Python source without executing. Modes imports, outline, complexity (rough branch count), risky_calls (incomplete heuristic, not security audit), duplicate_defs, test_inventory (does not run tests).','parameters':{'type':'object','properties':{'code':{'type':'string'},'mode':{'type':'string','enum':['imports','outline','complexity','risky_calls','duplicate_defs','test_inventory']}},'required':['code','mode']}},
+ {'name':'json_structure_diff','description':'Compare top-level added, removed or changed JSON object keys.','parameters':{'type':'object','properties':{'before':{'type':'string'},'after':{'type':'string'}},'required':['before','after']}},
+ {'name':'python_traceback_summary','description':'Extract file names and line numbers from provided Python traceback text, without running code.','parameters':{'type':'object','properties':{'text':{'type':'string'}},'required':['text']}},
  {'name':'text_data_helper','description':'Perform one small text or data operation. Actions: count_text, number_lines, deduplicate_lines, sort_lines (option asc/desc), find_text (option search term), change_case (option upper/lower/title), json_keys, csv_column (option exact header), date_difference (text start and option end YYYY-MM-DD), url_encode (option encode/decode). These are bounded text operations, not encryption or web access.','parameters':{'type':'object','properties':{'action':{'type':'string','enum':['count_text','number_lines','deduplicate_lines','sort_lines','find_text','change_case','json_keys','csv_column','date_difference','url_encode']},'text':{'type':'string'},'option':{'type':'string'}},'required':['action','text']}},
  {'name':'compare_text','description':'Compare two short texts and show a bounded line-by-line diff.','parameters':{'type':'object','properties':{'before':{'type':'string'},'after':{'type':'string'}},'required':['before','after']}},
  {'name':'format_json','description':'Format and indent provided JSON text. Duplicate keys are not preserved.','parameters':{'type':'object','properties':{'text':{'type':'string'}},'required':['text']}},
@@ -60,7 +64,7 @@ def ask(message, web=False, file_text=None, github_allowed=False):
  files=[]; private_context=file_text is not None; web_used=False
  contents=[{'role':'user','parts':[{'text':message}]}]; used=[]
  tool_calls=0
- for _ in range(8):
+ for _ in range(16):
   data=model_call(contents); candidates=data.get('candidates',[])
   if not candidates: raise ValueError('AI ne jawab nahin diya. Quota ya model settings check karein.')
   content=candidates[0]['content']; parts=content.get('parts',[]); calls=[p['functionCall'] for p in parts if 'functionCall' in p]
@@ -83,6 +87,9 @@ def ask(message, web=False, file_text=None, github_allowed=False):
     elif name=='base64_text': output=coding_tools.base64_text(args.get('text'),args.get('operation'))
     elif name=='inspect_url': output=coding_tools.inspect_url(args.get('url'))
     elif name=='text_data_helper': output=more_tools.run(args.get('action'),args.get('text',''),args.get('option',''))
+    elif name=='python_static_analysis': output=advanced_checks.python_analysis(args.get('code'),args.get('mode'))
+    elif name=='json_structure_diff': output=advanced_checks.json_structure_diff(args.get('before'),args.get('after'))
+    elif name=='python_traceback_summary': output=advanced_checks.traceback_summary(args.get('text'))
     elif name=='web_search':
      if private_context: output={'error':'Private file ya repo ki request mein web search band hai.'}
      else: web_used=True;output=tools.search(args.get('query',''))
