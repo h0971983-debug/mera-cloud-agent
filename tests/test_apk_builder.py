@@ -126,6 +126,20 @@ PROJECT_FILES = {
 
 
 class BuildTests(unittest.TestCase):
+    def test_apk_name_comes_from_the_app_label(self):
+        files = {
+            'AndroidManifest.xml': '<manifest xmlns:android="x" package="com.example.hello"><application android:label="@string/app_name"/></manifest>',
+            'res/values/strings.xml': '<resources><string name="app_name">Hello Agent</string></resources>',
+        }
+        self.assertEqual(ab.suggested_name(files), 'Hello-Agent.apk')
+        self.assertEqual(ab.suggested_name({'AndroidManifest.xml': '<manifest xmlns:android="x" package="com.x.hello"><application/></manifest>'}), 'hello.apk')
+
+    def test_build_output_is_quiet(self):
+        script = ab.build_script()
+        self.assertIn('javac -nowarn', script)
+        self.assertIn('echo "APK READY"', script)
+        self.assertNotIn('ls -l "$OUT"', script)
+
     def test_build_uploads_the_project_files_before_running(self):
         fs = FakeFs(b'PK\x03\x04apk')
         client = FakeClient(FakeSandbox(fs, FakeProcess(0)))

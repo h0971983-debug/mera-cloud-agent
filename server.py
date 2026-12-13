@@ -420,14 +420,17 @@ class Handler(BaseHTTPRequestHandler):
     return self.send(502,{'error':'Sandbox tayyar nahin hua.','code':'sandbox','detail':name})
    secret=os.environ.get('QUOTA_SUPABASE_SECRET_KEY','')
    ledger=apk_ledger.Ledger(integrations.URL,secret);objects=apk_storage_adapter.Storage(integrations.URL,secret)
-   name=data.get('name') or 'app'
-   if not isinstance(name,str):name='app'
-   name=re.sub(r'[^A-Za-z0-9_-]+','-',name).strip('-') or 'app'
-   try:object_id=apk_coordinator.upload_verified_stream(user['id'],project,(name[:60]+'.apk'),io.BytesIO(apk_bytes),len(apk_bytes),ledger,objects)
+   # The stored name comes from the app's own label, so it never depends on which
+   # editor tab happened to be open when the user pressed the button.
+   name=data.get('name')
+   if not isinstance(name,str) or not name.strip():name=apk_builder.suggested_name(files)
+   name=re.sub(r'[^A-Za-z0-9_.-]+','-',name).strip('-') or 'app'
+   if not name.lower().endswith('.apk'):name=name[:60]+'.apk'
+   try:object_id=apk_coordinator.upload_verified_stream(user['id'],project,name,io.BytesIO(apk_bytes),len(apk_bytes),ledger,objects)
    except apk_coordinator.LimitError:return self.send(413,{'error':'APK storage limit poori hai (50 MB per user, 500 MB total).'})
    except apk_coordinator.PendingError:return self.send(503,{'error':'APK bani, lekin storage confirm nahin hui; quota cleanup zaroori hai.'})
    except Exception:return self.send(503,{'error':'APK bani, lekin save nahin hui.'})
-   return self.send(200,{'ok':True,'id':object_id,'bytes':len(apk_bytes),'build_log':output[-800:]})
+   return self.send(200,{'ok':True,'id':object_id,'name':name,'bytes':len(apk_bytes)})
   finally:apk_upload_lock.release()
 
  def _apk_check(self,user):

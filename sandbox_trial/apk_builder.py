@@ -6,7 +6,7 @@ the finished APK to a fixed output path. It never signs anything, because signin
 keys do not belong in a shared sandbox: the app installs only after the user signs
 it, either locally or later with their own uploaded key.
 """
-import shlex
+import re, shlex
 
 # The SDK lives inside the snapshot; both paths can be moved with env vars so the
 # same code keeps working if the snapshot installs somewhere else.
@@ -55,7 +55,7 @@ ASSET_ARGS=()
 "$BT/aapt2" link -o /tmp/agent-build/app.apk -I "$AJ" --manifest "__MANIFEST__" "${ASSET_ARGS[@]}" /tmp/agent-build/res.zip || exit 94
 mapfile -t SRC < <(find "__JAVA__" -name '*.java' 2>/dev/null | sort)
 if [ ${#SRC[@]} -gt 0 ]; then
-  javac -encoding UTF-8 -source 8 -target 8 -bootclasspath "$AJ" -d /tmp/agent-build/classes "${SRC[@]}" 2>&1 | grep -v 'bootstrap class path\|source value 8\|target value 8\|Obsolete\|suppress\|Recompile' || true
+  javac -nowarn -encoding UTF-8 -source 8 -target 8 -bootclasspath "$AJ" -d /tmp/agent-build/classes "${SRC[@]}" 2>&1 | grep -v 'bootstrap class path\|source value 8\|target value 8\|Obsolete\|suppress\|Recompile' || true
   mapfile -t CLS < <(find /tmp/agent-build/classes -name '*.class')
   if [ ${#CLS[@]} -eq 0 ]; then echo "Java code did not compile; see the messages above."; exit 95; fi
   "$BT/d8" --release --min-api __MIN__ --lib "$AJ" --output /tmp/agent-build/dex "${CLS[@]}" || exit 96
@@ -68,13 +68,40 @@ PY
 fi
 "$BT/zipalign" -f -P 16 4 /tmp/agent-build/app.apk /tmp/agent-build/aligned.apk || exit 97
 cp /tmp/agent-build/aligned.apk "$OUT" || exit 98
-ls -l "$OUT"
+echo "APK READY"
 '''
 
 
 class BuildError(ValueError):
     pass
 
+
+
+def _label_from_manifest(manifest, files):
+    match = re.search(r'android:label\s*=\s*"([^"]{1,80})"', manifest or '')
+    if not match:
+        return None
+    value = match.group(1).strip()
+    if value.startswith('@string/'):
+        key = value.split('/', 1)[1]
+        for path, content in files.items():
+            if path.startswith(RES_DIR + '/values/') and path.endswith('.xml'):
+                found = re.search(r'<string\s+name="' + re.escape(key) + r'"\s*>([^<]{1,80})</string>', content or '')
+                if found:
+                    return found.group(1).strip()
+        return key
+    return value
+
+
+def suggested_name(files):
+    """A safe file name for the built APK, based on the manifest/label."""
+    manifest = files.get(MANIFEST, '')
+    label = _label_from_manifest(manifest, files)
+    if not label:
+        package = re.search(r'package\s*=\s*"([A-Za-z0-9_.]{1,80})"', manifest or '')
+        label = package.group(1).split('.')[-1] if package else 'app'
+    cleaned = re.sub(r'[^A-Za-z0-9]+', '-', label).strip('-')[:40] or 'app'
+    return cleaned + '.apk'
 
 def clean_relative(path, depth=0):
     if not isinstance(path, str) or not path or len(path) > 160:
