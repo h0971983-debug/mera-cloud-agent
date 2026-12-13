@@ -140,6 +140,21 @@ def _workspace_write(workspace,args):
     revision=workspace_client.save_file(integrations.URL,integrations.PUBLIC_KEY,workspace['token'],project,path,content,expected)
     return ({'saved':True,'project':project,'path':path,'revision':revision}, {'project':project,'path':path,'revision':revision})
 
+WORKSPACE_RUN_LANGUAGES={'.py':'python','.js':'javascript','.cpp':'cpp','.cc':'cpp','.java':'java'}
+
+def _daytona():
+    # Kept lazy so the web app still starts when the sandbox library is absent.
+    from daytona import Daytona,CreateSandboxFromSnapshotParams
+    return Daytona(),CreateSandboxFromSnapshotParams
+
+def workspace_run_language(path):
+    """The language is decided from the file name, never from a client-supplied field."""
+    if not isinstance(path,str):raise ValueError('File path zaroori hai.')
+    lower=path.lower()
+    for suffix,language in WORKSPACE_RUN_LANGUAGES.items():
+        if lower.endswith(suffix):return language
+    raise ValueError('Is file ka language support nahin hai (sirf .py, .js, .cpp, .cc, .java).')
+
 def model_call(contents):
  payload={'systemInstruction':{'parts':[{'text':SYSTEM}]},'contents':contents,'tools':TOOLS}
  req=urllib.request.Request('https://generativelanguage.googleapis.com/v1beta/models/'+MODEL+':generateContent',data=json.dumps(payload).encode(),headers={'Content-Type':'application/json','x-goog-api-key':KEY},method='POST')
@@ -309,6 +324,39 @@ class Handler(BaseHTTPRequestHandler):
   try:
    integrations.history(token,'DELETE',user['id']);return self.send(200,{'ok':True})
   except Exception:return self.send(503,{'error':'History delete nahin hui.'})
+ def _workspace_run(self,user,token,data):
+  # The code is always taken from the stored file, never from the browser body,
+  # so what runs is exactly what the editor shows and what history can restore.
+  project=data.get('project');path=data.get('path')
+  if not isinstance(project,str) or not isinstance(path,str) or not project.strip() or not path.strip():
+   return self.send(400,{'error':'Pehle project aur file chunain.'})
+  try:
+   language=workspace_run_language(path)
+  except ValueError as exc:
+   return self.send(400,{'error':str(exc)})
+  if not os.environ.get('DAYTONA_API_KEY'):return self.send(503,{'error':'Daytona key abhi set nahin hai.'})
+  try:
+   rows=workspace_client.read_file(integrations.URL,integrations.PUBLIC_KEY,token,project,path)
+  except Exception:return self.send(503,{'error':'File load nahin hui.'})
+  if not isinstance(rows,list) or len(rows)!=1:return self.send(404,{'error':'File nahin mili.'})
+  code=rows[0].get('content')
+  if not isinstance(code,str) or not code.strip():return self.send(400,{'error':'File khali hai.'})
+  if len(code.encode('utf-8'))>12000:return self.send(400,{'error':'File 12000 bytes se bari hai; sandbox mein itni bari file abhi nahin chalti.'})
+  global sandbox_last_attempt
+  if not sandbox_lock.acquire(blocking=False):return self.send(429,{'error':'Sandbox test pehle se chal raha hai.'})
+  try:
+   if time.monotonic()-sandbox_last_attempt<5:return self.send(429,{'error':'Dobara chalane ke liye 5 second intezar karein.'})
+   if integrations.AUDIENCE in ('test_google','all_google') and not integrations.is_owner(user):
+    if not reserve_guest_usage(integrations.URL,user.get('id'),'sandbox'):return self.send(429,{'error':'Sandbox limit poori hai ya quota check nahin hui.'})
+   sandbox_last_attempt=time.monotonic()
+   client,params_type=_daytona()
+   result=run_python(client,params_type,code) if language=='python' else run_code(client,params_type,language,code)
+   return self.send(200,{'result':result,'deleted':True,'path':path,'language':language})
+  except Exception as exc:
+   print('workspace_run_error type='+type(exc).__name__,flush=True)
+   return self.send(502,{'error':'Sandbox run ya cleanup mukammal nahin hua. Daytona dashboard par sandbox check karein.'})
+  finally:sandbox_lock.release()
+
  def do_POST(self):
   apk_path=urllib.parse.urlsplit(self.path).path
   if apk_path in ('/api/workspace/apk-upload','/api/workspace/apk-delete'):
@@ -336,7 +384,7 @@ class Handler(BaseHTTPRequestHandler):
    except apk_coordinator.PendingError:return self.send(503,{'error':'APK operation confirm nahin hua; quota cleanup check zaroori hai.'})
    except Exception:return self.send(503,{'error':'APK operation mukammal nahin hua.'})
    finally:apk_upload_lock.release()
-  if self.path in ('/api/workspace/projects','/api/workspace/files','/api/workspace/delete-file','/api/workspace/delete-project','/api/workspace/restore'):
+  if self.path in ('/api/workspace/projects','/api/workspace/files','/api/workspace/delete-file','/api/workspace/delete-project','/api/workspace/restore','/api/workspace/run'):
    if not WORKSPACE_ENABLED:return self.send(404,{'error':'Workspace available nahin hai.'})
    user,token=self.identity()
    if not user or not token:return self.send(401,{'error':'Google login zaroori hai.'})
@@ -354,6 +402,8 @@ class Handler(BaseHTTPRequestHandler):
     if self.path.endswith('/restore'):
      revision=workspace_client.restore_file(integrations.URL,integrations.PUBLIC_KEY,token,data.get('project'),data.get('path'),data.get('expected'),data.get('restore'))
      return self.send(200,{'ok':True,'revision':revision})
+    if self.path.endswith('/run'):
+     return self._workspace_run(user,token,data)
     if self.path.endswith('/delete-project'):
      workspace_client.delete_project(integrations.URL,integrations.PUBLIC_KEY,token,data.get('project'))
      return self.send(200,{'ok':True})
