@@ -76,7 +76,7 @@ SYSTEM="""You are a helpful assistant who speaks Roman Urdu if the user does. Us
 # The model may only touch the signed-in user's own files, only through the
 # user-token client (RLS enforced by the database), and only with the revision
 # it actually read. A stale or fabricated revision is refused, never overwritten.
-MAX_MESSAGE_CHARS=100000
+MAX_MESSAGE_CHARS=1000000
 WORKSPACE_TOOL_FILE_LIMIT=32768
 WORKSPACE_TOOL_PRICED_LIMIT=12000
 
@@ -1136,9 +1136,9 @@ class Handler(BaseHTTPRequestHandler):
   stage='request'
   try:
    length=int(self.headers.get('Content-Length','0'))
-   if length<1 or length>2800000:return self.send(413,{'error':'Message bohat bara hai.'})
+   if length<1 or length>6000000:return self.send(413,{'error':'Message bohat bara hai (6 MB JSON se zyada).'})
    data=json.loads(self.rfile.read(length));message=data.get('message','')
-   if not isinstance(message,str) or not 1<=len(message.strip())<=MAX_MESSAGE_CHARS: raise ValueError('Message 1 se %d characters tak likhein (taqreeban 12000-15000 words).'%MAX_MESSAGE_CHARS)
+   if not isinstance(message,str) or not 1<=len(message.strip())<=MAX_MESSAGE_CHARS: raise ValueError('Message 1 se %d characters tak likhein.'%MAX_MESSAGE_CHARS)
    conversation=data.get('conversation','legacy')
    if not integrations.valid_conversation(conversation):raise ValueError('Chat ID invalid hai.')
    if token and integrations.AUDIENCE in ('test_google','all_google') and not integrations.is_owner(user):

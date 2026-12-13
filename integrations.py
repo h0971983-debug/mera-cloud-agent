@@ -40,7 +40,7 @@ def history(token,method='GET',records=None,conversation='legacy'):
  headers={'apikey':PUBLIC_KEY,'Authorization':'Bearer '+token,'Content-Type':'application/json','Prefer':'return=minimal'}
  req=urllib.request.Request(target,data=body,headers=headers,method=method)
  with urllib.request.urlopen(req,timeout=10) as resp:
-  raw=resp.read(300000)
+  raw=resp.read(4000000)
   return json.loads(raw) if raw else []
 
 def conversations(token):

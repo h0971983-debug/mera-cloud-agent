@@ -45,11 +45,11 @@ class MemoryTests(unittest.TestCase):
 class LimitTests(unittest.TestCase):
     def test_message_limit_allows_a_very_long_request(self):
         # 100,000 characters is roughly 12,000-15,000 words of Roman Urdu.
-        self.assertEqual(server.MAX_MESSAGE_CHARS, 100000)
+        self.assertEqual(server.MAX_MESSAGE_CHARS, 1000000)
 
     def test_textarea_matches_the_server_limit(self):
         html = open('static/index.html', encoding='utf-8').read()
-        self.assertIn('maxlength="100000"', html)
+        self.assertIn('maxlength="1000000"', html)
         self.assertNotIn('maxlength="4000"', html)
 
     def test_memory_settings_are_the_raised_ones(self):
@@ -57,7 +57,7 @@ class LimitTests(unittest.TestCase):
         self.assertEqual((cm.MEMORY_MESSAGES, cm.MEMORY_PER_MESSAGE, cm.MEMORY_BUDGET), (40, 8000, 40000))
 
     def test_a_long_message_is_accepted_and_saved_whole(self):
-        long_text = 'urdu ' * 15000  # about 75,000 characters
+        long_text = 'urdu ' * 150000  # about 750,000 characters, well past the old ceiling
         self.assertLessEqual(len(long_text), server.MAX_MESSAGE_CHARS)
         saved = []
         h = server.ThreadingHTTPServer(('127.0.0.1', 0), server.Handler)
@@ -76,7 +76,7 @@ class LimitTests(unittest.TestCase):
                                              data=json.dumps({'message': long_text}).encode(),
                                              headers={'Content-Type': 'application/json', 'Authorization': 'Bearer t'},
                                              method='POST')
-                with urllib.request.urlopen(req, timeout=15) as r:
+                with urllib.request.urlopen(req, timeout=60) as r:
                     self.assertEqual(r.status, 200)
         finally:
             h.shutdown(); h.server_close()
@@ -89,7 +89,7 @@ class LimitTests(unittest.TestCase):
             with patch.object(server, 'model_call') as model, \
                  patch.object(server.Handler, 'identity', return_value=({'id': 'u1'}, 't')):
                 req = urllib.request.Request('http://127.0.0.1:%d/api/chat' % h.server_port,
-                                             data=json.dumps({'message': 'x' * 100001}).encode(),
+                                             data=json.dumps({'message': 'x' * 1000001}).encode(),
                                              headers={'Content-Type': 'application/json', 'Authorization': 'Bearer t'},
                                              method='POST')
                 try:
@@ -98,7 +98,7 @@ class LimitTests(unittest.TestCase):
                 except urllib.error.HTTPError as e:
                     self.assertEqual(e.code, 400)
                     body = json.loads(e.read())
-                    self.assertIn('100000', body['error'])
+                    self.assertIn('1000000', body['error'])
             model.assert_not_called()
         finally:
             h.shutdown(); h.server_close()
