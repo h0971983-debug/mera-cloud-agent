@@ -122,6 +122,16 @@ def _keep(path,pattern):
     except re.error as exc:raise ValueError('keep_pattern sahi regex nahin hai: '+str(exc)[:80]) from None
 
 
+def _apk_rows(ledger,project):
+    """APK ledger rows for one project, read through the backend's own client.
+
+    The page-facing list goes through RLS with the user's token, but deletions run
+    on the server, so the keys here must match the ledger's owner (service_role).
+    """
+    try:return apk_ledger.list_for_user(ledger.url,ledger.secret,None,project) or []
+    except Exception:return []
+
+
 def _workspace_delete(workspace,args):
     """List (confirm=false) or really delete (confirm=true) files, projects and APKs.
 
@@ -170,7 +180,7 @@ def _workspace_delete(workspace,args):
     apks_to_delete=[]
     if ledger and objects:
         for project in projects:
-            for row in (apk_ledger.list_for_user(integrations.URL,token,token,project) or []):
+            for row in _apk_rows(ledger,project):
                 if not isinstance(row,dict):continue
                 if pattern and not _keep(str(row.get('filename','')),pattern):continue
                 apks_to_delete.append({'id':row.get('id'),'filename':row.get('filename'),'bytes':row.get('bytes'),'project':project})
@@ -193,7 +203,8 @@ def _workspace_delete(workspace,args):
             workspace_client.delete_file(integrations.URL,integrations.PUBLIC_KEY,token,item['project'],item['path'],rows[0].get('revision'))
             removed['files'].append(item['path'])
         except Exception as exc:
-            removed['errors'].append({'path':item['path'],'reason':type(exc).__name__})
+            reason=str(exc)[:120] or type(exc).__name__
+            removed['errors'].append({'path':item['path'],'reason':reason})
     for item in apks_to_delete:
         try:
             owner=workspace.get('owner_id')
@@ -201,7 +212,8 @@ def _workspace_delete(workspace,args):
             apk_coordinator.delete_verified(owner,item['id'],ledger,objects)
             removed['apks'].append(item['filename']);removed['freed_bytes']+=int(item.get('bytes') or 0)
         except Exception as exc:
-            removed['errors'].append({'apk':item['filename'],'reason':type(exc).__name__})
+            reason=str(exc)[:120] or type(exc).__name__
+            removed['errors'].append({'apk':item['filename'],'reason':reason})
     if key_delete:
         removed['errors'].append({'key':'signing-key','reason':'Key delete karna abhi support nahin; pehle batayein.'})
     # A project can only go once nothing hangs off it.
@@ -500,8 +512,11 @@ def ask(message, web=False, file_text=None, github_allowed=False, history_contex
     elif name=='workspace_delete_files':
      if workspace is None: output={'error':'Workspace tools is request mein available nahin hain.'}
      else:
-      output,removed=_workspace_delete(workspace,args)
-      if output.get('confirmed') and removed: deleted.append(removed)
+      try:
+       output,removed=_workspace_delete(workspace,args)
+       if output.get('confirmed') and removed: deleted.append(removed)
+      except (ValueError,TypeError) as exc:
+       output={'error':str(exc)[:300],'confirmed':False}
     elif name=='workspace_list_projects':
      if workspace is None: output={'error':'Workspace tools is request mein available nahin hain.'}
      else: output=_workspace_projects(workspace,'list',args)
@@ -521,7 +536,12 @@ def ask(message, web=False, file_text=None, github_allowed=False, history_contex
      else:
       made=tools.create_file(args.get('kind',''),args.get('title','report'),args.get('content',''));files.append(made);output={'created':made['filename']}
     else: output='Tool available nahin hai.'
-   except (ValueError,TypeError,ZeroDivisionError,OverflowError,SyntaxError): output='Calculation nahin ho saki.'
+   except (ValueError,TypeError,ZeroDivisionError,OverflowError,SyntaxError) as exc:
+    output={'error':(str(exc)[:200] or 'Tool ka input sahi nahin tha.')}
+   except Exception as exc:
+    # A tool problem is reported to the model, never allowed to kill the answer.
+    print('tool_error name='+str(name)[:40]+' type='+type(exc).__name__,flush=True)
+    output={'error':'Ye tool mukammal nahin hua ('+type(exc).__name__+'). Doosra tareeqa istemal karein ya user ko batayein.'}
    used.append(name);results.append({'functionResponse':{'name':name,'response':{'result':output}}})
   contents.append({'role':'user','parts':results})
  raise ValueError('Tool steps ki limit poori ho gai.')
