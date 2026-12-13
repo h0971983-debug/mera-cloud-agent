@@ -8,11 +8,13 @@ create table public.workspace_apks (
  owner_id uuid not null,
  filename text not null check (char_length(filename) between 5 and 120),
  bytes bigint not null check (bytes > 0 and bytes <= 50000000),
- status text not null check (status in ('reserved','ready','deleting')),
+ status text not null check (status in ('reserved','ready','deleting','key')),
  created_at timestamptz not null default now(),
  foreign key (project_id,owner_id) references public.workspace_projects(id,owner_id) on delete restrict
 );
 create index workspace_apks_owner on public.workspace_apks(owner_id);
+-- One signing key per user, and it is never listed, counted or downloadable.
+create unique index workspace_apks_one_key_per_owner on public.workspace_apks(owner_id) where status='key';
 create index workspace_apks_project_owner on public.workspace_apks(project_id,owner_id);
 alter table public.workspace_apks enable row level security;
 revoke all on public.workspace_apks from public,anon,authenticated;
@@ -74,3 +76,26 @@ grant execute on function public.apk_reserve(uuid,uuid,text,bigint) to service_r
 grant execute on function public.apk_mark_ready(uuid,uuid) to service_role;
 grant execute on function public.apk_mark_deleting(uuid,uuid) to service_role;
 grant execute on function public.apk_release_after_delete(uuid,uuid) to service_role;
+
+-- Signing key storage (one per user). The row only ever holds a wrapped key; the
+-- password lives in a Render environment variable, never in the database or UI.
+create function public.apk_admin_put_key(p_owner uuid,p_project uuid,p_bytes bigint) returns uuid
+language plpgsql security definer set search_path=pg_catalog as $fn$
+declare new_id uuid;
+begin
+ if p_owner is null or p_project is null or p_bytes is null or p_bytes<100 or p_bytes>200000 then
+  raise exception 'Invalid key' using errcode='22023';
+ end if;
+ perform pg_advisory_xact_lock(723941,781);
+ if exists(select 1 from public.workspace_apks where owner_id=p_owner and status='key') then
+  raise exception 'Key already exists' using errcode='23505';
+ end if;
+ if not exists(select 1 from public.workspace_projects where id=p_project and owner_id=p_owner) then
+  raise exception 'Project not found' using errcode='42501';
+ end if;
+ insert into public.workspace_apks(project_id,owner_id,filename,bytes,status)
+ values (p_project,p_owner,'signing-key.jks.bin',p_bytes,'key') returning id into new_id;
+ return new_id;
+end $fn$;
+revoke all on function public.apk_admin_put_key(uuid,uuid,bigint) from public,anon,authenticated;
+grant execute on function public.apk_admin_put_key(uuid,uuid,bigint) to service_role;

@@ -13,7 +13,7 @@ class Connection:
  def send(self,b):self.chunks.append(b)
  def getresponse(self):return Connection.responses.pop(0)
  def close(self):pass
- def request(self,method,path,body,headers):self.method=method;self.path=path;self.body=body;self.headers=headers
+ def request(self,method,path,body=None,headers=None):self.method=method;self.path=path;self.body=body;self.headers=headers or {}
 class StorageTests(unittest.TestCase):
  def setUp(self):Connection.instances=[];Connection.responses=[];self.s=Storage('https://example.supabase.co','sb_secret_fake',Connection)
  def test_streamed_new_object(self):
@@ -49,6 +49,13 @@ class StorageTests(unittest.TestCase):
   Connection.responses=[Response(400,b'{"statusCode":"400","code":"InvalidRequest"}')]
   with self.assertRaises(StorageError):self.s.exists(OBJ)
 
+ def test_download_is_size_capped(self):
+  Connection.responses=[Response(200,b'PKdata')]
+  self.assertEqual(self.s.download(OBJ,6),b'PKdata')
+  Connection.responses=[Response(200,b'PKdata')]
+  with self.assertRaises(StorageError):self.s.download(OBJ,3)
+  Connection.responses=[Response(404,b'')]
+  with self.assertRaises(StorageError):self.s.download(OBJ,6)
  def test_deletion_uses_storage_api(self):
   Connection.responses=[Response(200,b'[]')];self.s.delete(OBJ);c=Connection.instances[-1]
   self.assertEqual(c.method,'DELETE');self.assertEqual(c.path,'/storage/v1/object/workspace-apks');self.assertIn(OBJ.encode(),c.body)

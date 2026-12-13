@@ -165,3 +165,106 @@ class ChatRouteReturnsApks(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class SigningTests(unittest.TestCase):
+    def test_no_password_means_unsigned_with_reason(self):
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop('APK_SIGNING_PASSWORD', None)
+            data, status = server._sign_if_configured({'id': 'u'}, b'PKxx', None, None)
+        self.assertEqual(status, 'no_password')
+        self.assertEqual(data, b'PKxx')
+
+    def test_no_stored_key_means_unsigned(self):
+        with patch.dict(os.environ, {'APK_SIGNING_PASSWORD': 'password-12345'}), \
+             patch.object(server.apk_ledger, 'signing_key', return_value=None):
+            data, status = server._sign_if_configured({'id': 'u'}, b'PKxx', object(), object())
+        self.assertEqual(status, 'no_key')
+
+    def test_sign_failure_falls_back_to_unsigned_and_says_so(self):
+        fake_objects = type('O', (), {'download': lambda self, i, n: b'key'})()
+
+        def boom(*args, **kwargs):
+            raise server.apk_signer.SigningError('bad')
+        with patch.dict(os.environ, {'APK_SIGNING_PASSWORD': 'password-12345'}), \
+             patch.object(server.apk_ledger, 'signing_key', return_value=('id', 3)), \
+             patch.object(server.apk_signer, 'sign', side_effect=boom):
+            data, status = server._sign_if_configured({'id': 'u'}, b'PKxx', object(), fake_objects)
+        self.assertEqual(status, 'sign_failed')
+        self.assertEqual(data, b'PKxx')
+
+    def test_successful_sign_returns_signed_bytes(self):
+        fake_objects = type('O', (), {'download': lambda self, i, n: b'key'})()
+        with patch.dict(os.environ, {'APK_SIGNING_PASSWORD': 'password-12345'}), \
+             patch.object(server.apk_ledger, 'signing_key', return_value=('id', 3)), \
+             patch.object(server.apk_signer, 'sign', return_value=b'PKsigned') as sign:
+            data, status = server._sign_if_configured({'id': 'u'}, b'PKxx', object(), fake_objects)
+        self.assertEqual(status, 'signed')
+        self.assertEqual(data, b'PKsigned')
+        self.assertEqual(sign.call_args.args[2], 'password-12345')
+
+
+class SigningKeyRouteTests(unittest.TestCase):
+    def setUp(self):
+        self.http = server.ThreadingHTTPServer(('127.0.0.1', 0), server.Handler)
+        threading.Thread(target=self.http.serve_forever, daemon=True).start()
+        self.base = 'http://127.0.0.1:%s' % self.http.server_port
+
+    def tearDown(self):
+        self.http.shutdown(); self.http.server_close()
+
+    def post(self, data):
+        req = urllib.request.Request(self.base + '/api/workspace/signing-key', data=json.dumps(data).encode(),
+                                     headers={'Content-Type': 'application/json', 'Authorization': 'Bearer t'}, method='POST')
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r: return r.status, json.load(r)
+        except urllib.error.HTTPError as e: return e.code, json.load(e)
+
+    def ctx(self):
+        from contextlib import ExitStack
+        stack = ExitStack()
+        stack.enter_context(patch.object(server, 'WORKSPACE_ENABLED', True))
+        stack.enter_context(patch.object(server, 'APK_STORAGE_ENABLED', True))
+        stack.enter_context(patch.object(server.Handler, 'identity', return_value=({'id': 'u1'}, 't')))
+        stack.enter_context(patch.object(server.integrations, 'AUDIENCE', 'test_google'))
+        stack.enter_context(patch.object(server.integrations, 'is_owner', return_value=True))
+        stack.enter_context(patch.object(server.integrations, 'URL', 'https://example.supabase.co'))
+        stack.enter_context(patch.dict(os.environ, {'QUOTA_SUPABASE_SECRET_KEY': 'sb_secret_fake'}))
+        return stack
+
+    def test_short_password_is_refused(self):
+        with self.ctx():
+            status, data = self.post({'project': PROJECT, 'password': 'short', 'confirm': 'short'})
+        self.assertEqual(status, 400)
+
+    def test_key_is_created_once_and_password_is_not_echoed(self):
+        with self.ctx(), \
+             patch.object(server.apk_ledger, 'signing_key', return_value=None), \
+             patch.object(server.apk_ledger.Ledger, 'put_key', return_value=PROJECT), \
+             patch.object(server.apk_storage_adapter.Storage, 'upload_new') as upload, \
+             patch.object(server.apk_storage_adapter.Storage, 'verified_size', return_value=4310), \
+             patch.object(server.apk_signer, 'create_keystore', return_value=b'k' * 4310), \
+             patch.object(server.apk_signer, 'fingerprint', return_value='AA:BB'):
+            status, data = self.post({'project': PROJECT, 'password': 'password-12345', 'confirm': 'password-12345'})
+        self.assertEqual(status, 200)
+        self.assertEqual(data['fingerprint'], 'AA:BB')
+        self.assertNotIn('password-12345', json.dumps(data))
+        self.assertTrue(upload.called)
+
+    def test_existing_key_blocks_a_second_one(self):
+        with self.ctx(), \
+             patch.object(server.apk_ledger, 'signing_key', return_value=('id', 4000)), \
+             patch.object(server.apk_signer, 'create_keystore') as make:
+            status, data = self.post({'project': PROJECT, 'password': 'password-12345', 'confirm': 'password-12345'})
+        self.assertEqual(status, 409)
+        make.assert_not_called()
+
+    def test_guest_cannot_create_a_key(self):
+        with patch.object(server, 'WORKSPACE_ENABLED', True), patch.object(server, 'APK_STORAGE_ENABLED', True), \
+             patch.object(server.Handler, 'identity', return_value=({'id': 'g'}, 't')), \
+             patch.object(server.integrations, 'AUDIENCE', 'all_google'), \
+             patch.object(server.integrations, 'is_owner', return_value=False), \
+             patch.object(server.apk_signer, 'create_keystore') as make:
+            status, _ = self.post({'project': PROJECT, 'password': 'password-12345', 'confirm': 'password-12345'})
+        self.assertEqual(status, 403)
+        make.assert_not_called()

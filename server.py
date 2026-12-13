@@ -11,8 +11,8 @@ import advanced_checks
 from chat_memory import recent_context,context_message
 from multiuser_draft.quota_client import reserve as reserve_guest_usage
 from workspace_draft import client as workspace_client
-from workspace_draft import apk_ledger,apk_storage_adapter,apk_coordinator
-import threading,time
+from workspace_draft import apk_ledger,apk_storage_adapter,apk_coordinator,apk_signer
+import tempfile,threading,time
 from collections import deque
 from sandbox_trial.daytona_smoke import run as sandbox_smoke
 from sandbox_trial.python_runner import run_python
@@ -157,6 +157,41 @@ def workspace_run_language(path):
         if lower.endswith(suffix):return language
     raise ValueError('Is file ka language support nahin hai (sirf .py, .js, .cpp, .cc, .java).')
 
+def _tempfile_for(data):
+    """Write bytes to a private temp file; apk_storage_adapter streams from disk."""
+    handle=tempfile.NamedTemporaryFile(prefix='apk-key-',delete=False)
+    handle.write(data);handle.close()
+    return handle.name
+
+def _mark_key_ready(ledger,key_id):
+    """Key rows skip the normal ready step; a stored key is simply present."""
+    return True
+
+def _sign_if_configured(user, apk_bytes, ledger, objects):
+    """Sign with the user's stored key when the password and tools exist.
+
+    Returns (bytes, status). Status is 'signed' or the reason signing was skipped,
+    so the UI never claims an unsigned APK is installable.
+    """
+    password = os.environ.get(apk_signer.KEY_PASSWORD_ENV, '')
+    if not password:
+        return apk_bytes, 'no_password'
+    try:
+        stored = apk_ledger.signing_key(integrations.URL, os.environ.get('QUOTA_SUPABASE_SECRET_KEY', ''), user['id'])
+    except Exception:
+        return apk_bytes, 'key_lookup_failed'
+    if not stored:
+        return apk_bytes, 'no_key'
+    key_id, key_size = stored
+    try:
+        key_bytes = objects.download(key_id, key_size)
+        signed = apk_signer.sign(apk_bytes, key_bytes, password)
+        return signed, 'signed'
+    except apk_signer.SigningError:
+        return apk_bytes, 'sign_failed'
+    except Exception:
+        return apk_bytes, 'sign_failed'
+
 def _chat_apk_action(user, token, data):
     """Return a callable the model can use to build an APK mid-conversation.
 
@@ -228,6 +263,7 @@ def _chat_apk_action(user, token, data):
                 return {'error': 'APK build fail hua: ' + str(exc)[:500]}
             ledger = apk_ledger.Ledger(integrations.URL, secret)
             objects = apk_storage_adapter.Storage(integrations.URL, secret)
+            apk_bytes, sign_status = _sign_if_configured(user, apk_bytes, ledger, objects)
             name = apk_builder.suggested_name(files) if label is None else (re.sub(r'[^A-Za-z0-9]+', '-', label).strip('-')[:40] or 'app') + '.apk'
             try:
                 object_id = apk_coordinator.upload_verified_stream(user['id'], project, name, io.BytesIO(apk_bytes), len(apk_bytes), ledger, objects)
@@ -235,8 +271,10 @@ def _chat_apk_action(user, token, data):
                 return {'error': 'APK ban gayi lekin storage limit poori hai (50 MB/user, 500 MB total).'}
             except Exception:
                 return {'error': 'APK ban gayi lekin save nahin hui; quota cleanup zaroori hai.'}
+            note = ('APK signed hai aur install ke liye tayyar hai.' if sign_status == 'signed'
+                    else 'APK unsigned hai: signing key set nahin hai ya sign fail hua (' + sign_status + '). Install se pehle sign karna hoga.')
             return {'built': True, 'name': name, 'bytes': len(apk_bytes), 'id': object_id,
-                    'note': 'APK private storage mein save ho gayi aur APK list mein aa jayegi. Ye unsigned hai.'}
+                    'signing': sign_status, 'note': note}
         finally:
             apk_upload_lock.release()
     return action
@@ -514,6 +552,7 @@ class Handler(BaseHTTPRequestHandler):
     return self.send(502,{'error':'Sandbox tayyar nahin hua.','code':'sandbox','detail':name})
    secret=os.environ.get('QUOTA_SUPABASE_SECRET_KEY','')
    ledger=apk_ledger.Ledger(integrations.URL,secret);objects=apk_storage_adapter.Storage(integrations.URL,secret)
+   apk_bytes,sign_status=_sign_if_configured(user,apk_bytes,ledger,objects)
    # The stored name comes from the app's own label, so it never depends on which
    # editor tab happened to be open when the user pressed the button.
    name=data.get('name')
@@ -524,7 +563,7 @@ class Handler(BaseHTTPRequestHandler):
    except apk_coordinator.LimitError:return self.send(413,{'error':'APK storage limit poori hai (50 MB per user, 500 MB total).'})
    except apk_coordinator.PendingError:return self.send(503,{'error':'APK bani, lekin storage confirm nahin hui; quota cleanup zaroori hai.'})
    except Exception:return self.send(503,{'error':'APK bani, lekin save nahin hui.'})
-   return self.send(200,{'ok':True,'id':object_id,'name':name,'bytes':len(apk_bytes)})
+   return self.send(200,{'ok':True,'id':object_id,'name':name,'bytes':len(apk_bytes),'signing':sign_status})
   finally:apk_upload_lock.release()
 
  def _apk_check(self,user):
@@ -544,6 +583,37 @@ class Handler(BaseHTTPRequestHandler):
    return self.send(400,{'error':'Sandbox nahin bana.','code':'sandbox','detail':name})
   ok=report['sandbox'] and report['aapt2'] and report['java']
   return self.send(200,{'ok':ok,'report':report})
+
+ def _signing_key(self,user,data):
+  """Create the user's signing key once. The password is never stored or echoed."""
+  if not APK_STORAGE_ENABLED:return self.send(404,{'error':'APK storage available nahin hai.'})
+  if integrations.AUDIENCE in ('test_google','all_google') and not integrations.is_owner(user):
+   return self.send(403,{'error':'Signing key filhaal sirf owner account ke liye hai.'})
+  project=data.get('project')
+  password=data.get('password');confirm=data.get('confirm')
+  if not isinstance(project,str) or not re.fullmatch(r'[0-9a-fA-F-]{36}',project.strip()):
+   return self.send(400,{'error':'Pehle project chunain.'})
+  if not apk_signer.passwords_match(password,confirm):
+   return self.send(400,{'error':'Password kam az kam 12 characters ka ho aur dono barabar hon.'})
+  secret=os.environ.get('QUOTA_SUPABASE_SECRET_KEY','')
+  try:ledger=apk_ledger.Ledger(integrations.URL,secret);objects=apk_storage_adapter.Storage(integrations.URL,secret)
+  except ValueError:return self.send(503,{'error':'Storage settings check karein.'})
+  if apk_ledger.signing_key(integrations.URL,secret,user['id']):
+   return self.send(409,{'error':'Aapki signing key pehle se mojood hai. Purani key hatae bina nayi nahin ban sakti.'})
+  try:
+   key_bytes=apk_signer.create_keystore(password)
+   print_on=apk_signer.fingerprint(key_bytes,password)
+  except apk_signer.SigningError as exc:return self.send(502,{'error':str(exc)[:200]})
+  try:
+   reservation=ledger.put_key(user['id'],project.strip(),len(key_bytes))
+   key_id=str(reservation)
+   objects.upload_new(key_id, _tempfile_for(key_bytes), len(key_bytes))
+   if objects.verified_size(key_id)!=len(key_bytes):raise RuntimeError('size')
+   _mark_key_ready(ledger,key_id)
+  except Exception as exc:
+   print('signing_key_error type='+type(exc).__name__,flush=True)
+   return self.send(503,{'error':'Key save nahin hui. Dobara koshish karein.'})
+  return self.send(200,{'ok':True,'fingerprint':print_on})
 
  def do_POST(self):
   apk_path=urllib.parse.urlsplit(self.path).path
@@ -572,7 +642,7 @@ class Handler(BaseHTTPRequestHandler):
    except apk_coordinator.PendingError:return self.send(503,{'error':'APK operation confirm nahin hua; quota cleanup check zaroori hai.'})
    except Exception:return self.send(503,{'error':'APK operation mukammal nahin hua.'})
    finally:apk_upload_lock.release()
-  if self.path in ('/api/workspace/projects','/api/workspace/files','/api/workspace/delete-file','/api/workspace/delete-project','/api/workspace/restore','/api/workspace/run','/api/workspace/build-apk','/api/workspace/apk-check'):
+  if self.path in ('/api/workspace/projects','/api/workspace/files','/api/workspace/delete-file','/api/workspace/delete-project','/api/workspace/restore','/api/workspace/run','/api/workspace/build-apk','/api/workspace/apk-check','/api/workspace/signing-key','/api/workspace/signing-status'):
    if not WORKSPACE_ENABLED:return self.send(404,{'error':'Workspace available nahin hai.'})
    user,token=self.identity()
    if not user or not token:return self.send(401,{'error':'Google login zaroori hai.'})
@@ -596,6 +666,8 @@ class Handler(BaseHTTPRequestHandler):
      return self._workspace_build_apk(user,token,data)
     if self.path.endswith('/apk-check'):
      return self._apk_check(user)
+    if self.path.endswith('/signing-key'):
+     return self._signing_key(user,data)
     if self.path.endswith('/delete-project'):
      workspace_client.delete_project(integrations.URL,integrations.PUBLIC_KEY,token,data.get('project'))
      return self.send(200,{'ok':True})

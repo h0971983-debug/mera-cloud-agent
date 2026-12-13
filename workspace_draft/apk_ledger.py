@@ -15,16 +15,26 @@ class Ledger:
   if not isinstance(secret,str) or not secret.startswith('sb_secret_'):raise ValueError('Invalid secret')
   self.url=url;self.secret=secret
  def _call(self,name,data):return _req(self.url,self.secret,None,'rpc/'+name,data)
+ def put_key(self,owner,project,length):return self._call('apk_admin_put_key',{'p_owner':uid(owner),'p_project':uid(project),'p_bytes':length})
  def reserve(self,owner,project,name,length):return self._call('apk_reserve',{'p_owner':uid(owner),'p_project':uid(project),'p_filename':name,'p_bytes':length})
  def mark_ready(self,owner,obj):return self._call('apk_mark_ready',{'p_owner':uid(owner),'p_id':uid(obj)})
  def mark_deleting(self,owner,obj):return self._call('apk_mark_deleting',{'p_owner':uid(owner),'p_id':uid(obj)})
  def release_deleted(self,owner,obj):return self._call('apk_release_after_delete',{'p_owner':uid(owner),'p_id':uid(obj)})
 
 def list_for_user(url,key,token,project):
+ # Key rows are never listed: they are not APKs and must not be downloadable.
  project=uid(project)
- return _req(url,key,token,'workspace_apks?select=id,filename,bytes,created_at&project_id=eq.'+project+'&order=created_at.desc&limit=200')
+ return _req(url,key,token,'workspace_apks?select=id,filename,bytes,created_at&project_id=eq.'+project+'&status=eq.ready&order=created_at.desc&limit=200')
 
 def get_for_user(url,key,token,obj):
  obj=uid(obj)
- data=_req(url,key,token,'workspace_apks?select=id,filename,bytes&id=eq.'+obj+'&limit=1')
+ data=_req(url,key,token,'workspace_apks?select=id,filename,bytes&id=eq.'+obj+'&status=eq.ready&limit=1')
  return data[0] if isinstance(data,list) and len(data)==1 else None
+
+
+def signing_key(url,secret,owner):
+    """Return (key_bytes, object_id) for the user's stored signing key, or None."""
+    key=uid(owner) if not isinstance(owner,str) else owner
+    rows=_req(url,secret,None,'workspace_apks?select=id,bytes&owner_id=eq.'+key+'&status=eq.key&limit=1')
+    if not isinstance(rows,list) or len(rows)!=1:return None
+    return rows[0]['id'],int(rows[0]['bytes'])

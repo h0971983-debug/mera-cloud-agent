@@ -82,3 +82,17 @@ class Storage:
             return conn,response
         except BaseException:
             conn.close();raise
+
+    def download(self,obj,expected_size):
+        if type(expected_size) is not int or not 0<expected_size<=50_000_000:raise ValueError('Invalid size')
+        # Signing needs the whole file, so it is read once and capped by the caller's size.
+        conn=self._factory(self._host,timeout=60)
+        try:
+            headers={'apikey':self._secret,'Authorization':'Bearer '+self._secret}
+            conn.request('GET','/storage/v1/object/workspace-apks/'+self._name(obj),headers=headers)
+            response=conn.getresponse()
+            data=response.read(expected_size+1)
+        finally:
+            conn.close()
+        if response.status!=200 or len(data)!=expected_size:raise StorageError('Download size mismatch')
+        return data
