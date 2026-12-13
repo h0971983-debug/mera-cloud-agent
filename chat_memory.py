@@ -1,6 +1,12 @@
 """Small bounded conversation context from already-authorized stored messages."""
 import json
 
+# How much earlier talk the model sees: more of it means better continuity but a
+# bigger, slower and more expensive request.
+MEMORY_MESSAGES=20
+MEMORY_PER_MESSAGE=4000
+MEMORY_BUDGET=20000
+
 def recent_context(records):
     if not isinstance(records,list):raise ValueError('Invalid history')
     valid=[]
@@ -8,9 +14,9 @@ def recent_context(records):
         if not isinstance(r,dict):continue
         role=r.get('role');content=r.get('content')
         if role not in ('user','assistant') or not isinstance(content,str) or not content.strip():continue
-        valid.append({'role':role,'text':content[:1500]})
-    selected=[];budget=6000
-    for item in reversed(valid[-8:]):
+        valid.append({'role':role,'text':content[:MEMORY_PER_MESSAGE]})
+    selected=[];budget=MEMORY_BUDGET
+    for item in reversed(valid[-MEMORY_MESSAGES:]):
         if budget<=0:break
         text=item['text'][:budget];selected.append({'role':item['role'],'text':text});budget-=len(text)
     return list(reversed(selected))

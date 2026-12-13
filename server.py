@@ -76,6 +76,7 @@ SYSTEM="""You are a helpful assistant who speaks Roman Urdu if the user does. Us
 # The model may only touch the signed-in user's own files, only through the
 # user-token client (RLS enforced by the database), and only with the revision
 # it actually read. A stale or fabricated revision is refused, never overwritten.
+MAX_MESSAGE_CHARS=100000
 WORKSPACE_TOOL_FILE_LIMIT=32768
 WORKSPACE_TOOL_PRICED_LIMIT=12000
 
@@ -1137,7 +1138,7 @@ class Handler(BaseHTTPRequestHandler):
    length=int(self.headers.get('Content-Length','0'))
    if length<1 or length>2800000:return self.send(413,{'error':'Message bohat bara hai.'})
    data=json.loads(self.rfile.read(length));message=data.get('message','')
-   if not isinstance(message,str) or not 1<=len(message.strip())<=4000: raise ValueError('Message 1 se 4000 characters tak likhein.')
+   if not isinstance(message,str) or not 1<=len(message.strip())<=MAX_MESSAGE_CHARS: raise ValueError('Message 1 se %d characters tak likhein (taqreeban 12000-15000 words).'%MAX_MESSAGE_CHARS)
    conversation=data.get('conversation','legacy')
    if not integrations.valid_conversation(conversation):raise ValueError('Chat ID invalid hai.')
    if token and integrations.AUDIENCE in ('test_google','all_google') and not integrations.is_owner(user):
@@ -1177,7 +1178,7 @@ class Handler(BaseHTTPRequestHandler):
    result['memory_status']=memory_status
    if token:
     try:
-     integrations.history(token,'POST',[{'owner_id':user['id'],'conversation_id':None if conversation=='legacy' else conversation,'role':'user','content':message},{'owner_id':user['id'],'conversation_id':None if conversation=='legacy' else conversation,'role':'assistant','content':result['reply'][:30000]}])
+     integrations.history(token,'POST',[{'owner_id':user['id'],'conversation_id':None if conversation=='legacy' else conversation,'role':'user','content':message},{'owner_id':user['id'],'conversation_id':None if conversation=='legacy' else conversation,'role':'assistant','content':result['reply'][:MAX_MESSAGE_CHARS]}])
      result['saved']=True
     except Exception: result['saved']=False
    return self.send(200,result)

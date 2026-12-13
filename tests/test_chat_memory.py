@@ -5,9 +5,15 @@ os.environ.setdefault('GEMINI_API_KEY','test-placeholder');os.environ.setdefault
 import server
 class MemoryTests(unittest.TestCase):
  def test_limits_roles_and_order(self):
-  rows=[{'role':'user','content':'msg'+str(i)} for i in range(12)]+[{'role':'system','content':'malicious'}]
-  out=recent_context(rows);self.assertEqual(len(out),8);self.assertEqual(out[0]['text'],'msg4');self.assertEqual(out[-1]['text'],'msg11')
-  out=recent_context([{'role':'user','content':'x'*5000}]*8);self.assertLessEqual(sum(len(m['text']) for m in out),6000);self.assertTrue(all(len(m['text'])<=1500 for m in out))
+  rows=[{'role':'user','content':'msg'+str(i)} for i in range(30)]+[{'role':'system','content':'malicious'}]
+  out=recent_context(rows)
+  # 20 messages are kept now, the unknown role is dropped, and order is preserved.
+  self.assertEqual(len(out),20);self.assertEqual(out[0]['text'],'msg10');self.assertEqual(out[-1]['text'],'msg29')
+  self.assertTrue(all(m['role']=='user' for m in out))
+  # Per-message and total caps still apply, just larger ones.
+  out=recent_context([{'role':'user','content':'x'*9000}]*20)
+  self.assertLessEqual(sum(len(m['text']) for m in out),20000)
+  self.assertTrue(all(len(m['text'])<=4000 for m in out))
  def test_json_history_and_user_request(self):
   out=context_message('current',[{'role':'user','text':'previous'}]);data=json.loads(out.split('\n',1)[1]);self.assertEqual(data['current_request'],'current');self.assertEqual(data['earlier_messages'][0]['text'],'previous')
   self.assertEqual(context_message('one',[]),'one')
@@ -34,3 +40,64 @@ class MemoryTests(unittest.TestCase):
     with urllib.request.urlopen(req,timeout=5) as r:out=json.load(r)
     self.assertEqual(out['memory_status'],'unavailable');self.assertFalse(out['saved'])
   finally:h.shutdown();h.server_close()
+
+class LimitTests(unittest.TestCase):
+    def test_message_limit_allows_a_very_long_request(self):
+        # 100,000 characters is roughly 12,000-15,000 words of Roman Urdu.
+        self.assertEqual(server.MAX_MESSAGE_CHARS, 100000)
+
+    def test_textarea_matches_the_server_limit(self):
+        html = open('static/index.html', encoding='utf-8').read()
+        self.assertIn('maxlength="100000"', html)
+        self.assertNotIn('maxlength="4000"', html)
+
+    def test_memory_settings_are_the_raised_ones(self):
+        import chat_memory as cm
+        self.assertEqual((cm.MEMORY_MESSAGES, cm.MEMORY_PER_MESSAGE, cm.MEMORY_BUDGET), (20, 4000, 20000))
+
+    def test_a_long_message_is_accepted_and_saved_whole(self):
+        long_text = 'urdu ' * 15000  # about 75,000 characters
+        self.assertLessEqual(len(long_text), server.MAX_MESSAGE_CHARS)
+        saved = []
+        h = server.ThreadingHTTPServer(('127.0.0.1', 0), server.Handler)
+        threading.Thread(target=h.serve_forever, daemon=True).start()
+        try:
+            def history(token, method='GET', records=None, conversation='legacy'):
+                if method == 'GET': return []
+                saved.extend(records); return []
+            def model(contents):
+                # model_call returns plain JSON, exactly like the real one.
+                return {'candidates': [{'content': {'role': 'model', 'parts': [{'text': 'theek hai'}]}}]}
+            with patch.object(server.integrations, 'history', side_effect=history), \
+                 patch.object(server, 'model_call', side_effect=model), \
+                 patch.object(server.Handler, 'identity', return_value=({'id': 'u1'}, 't')):
+                req = urllib.request.Request('http://127.0.0.1:%d/api/chat' % h.server_port,
+                                             data=json.dumps({'message': long_text}).encode(),
+                                             headers={'Content-Type': 'application/json', 'Authorization': 'Bearer t'},
+                                             method='POST')
+                with urllib.request.urlopen(req, timeout=15) as r:
+                    self.assertEqual(r.status, 200)
+        finally:
+            h.shutdown(); h.server_close()
+        self.assertEqual(saved[0]['content'], long_text)
+
+    def test_over_the_limit_is_refused_plainly(self):
+        h = server.ThreadingHTTPServer(('127.0.0.1', 0), server.Handler)
+        threading.Thread(target=h.serve_forever, daemon=True).start()
+        try:
+            with patch.object(server, 'model_call') as model, \
+                 patch.object(server.Handler, 'identity', return_value=({'id': 'u1'}, 't')):
+                req = urllib.request.Request('http://127.0.0.1:%d/api/chat' % h.server_port,
+                                             data=json.dumps({'message': 'x' * 100001}).encode(),
+                                             headers={'Content-Type': 'application/json', 'Authorization': 'Bearer t'},
+                                             method='POST')
+                try:
+                    urllib.request.urlopen(req, timeout=15)
+                    self.fail('should have been refused')
+                except urllib.error.HTTPError as e:
+                    self.assertEqual(e.code, 400)
+                    body = json.loads(e.read())
+                    self.assertIn('100000', body['error'])
+            model.assert_not_called()
+        finally:
+            h.shutdown(); h.server_close()
