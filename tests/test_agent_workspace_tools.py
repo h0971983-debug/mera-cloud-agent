@@ -149,3 +149,56 @@ class ChatWorkspaceHTTPTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+class ChatCreatesItsOwnProjectTests(unittest.TestCase):
+    """The user must never have to press a button: "code likho" alone is enough."""
+
+    def test_no_open_project_still_lets_the_agent_create_one(self):
+        workspace = _ws(project='')
+        with patch.object(server.workspace_client, 'create_project', return_value=PROJECT) as make:
+            made = server._workspace_projects(workspace, 'create', {'title': 'Meri App'})
+        self.assertEqual(made['project'], PROJECT)
+        make.assert_called_once()
+        # The chat now owns that project, so the next tool call can write into it.
+        self.assertEqual(workspace['project'], PROJECT)
+
+    def test_created_project_is_usable_for_writing_right_away(self):
+        workspace = _ws(project='')
+        with patch.object(server.workspace_client, 'create_project', return_value=PROJECT), \
+             patch.object(server.workspace_client, 'read_file', return_value=[]), \
+             patch.object(server.workspace_client, 'save_file', return_value=str(uuid.uuid4())) as save:
+            server._workspace_projects(workspace, 'create', {'title': 'Meri App'})
+            server._workspace_write(workspace, {'path': 'src/app.py', 'mode': 'replace', 'content': 'print(1)', 'expected_revision': ''})
+        self.assertTrue(save.called)
+        self.assertEqual(save.call_args.args[3], PROJECT)
+
+    def test_existing_projects_are_listed_so_none_are_duplicated(self):
+        with patch.object(server.workspace_client, 'projects',
+                          return_value=[{'id': PROJECT, 'title': 'Hello Android'}, {'id': str(uuid.uuid4()), 'title': 'Doosra'}]):
+            listed = server._workspace_projects(_ws(), 'list', {})
+        self.assertEqual(len(listed['projects']), 2)
+        self.assertEqual(listed['projects'][0]['title'], 'Hello Android')
+
+    def test_bad_titles_are_refused_before_any_call(self):
+        with patch.object(server.workspace_client, 'create_project') as make:
+            for bad in ({}, {'title': '   '}, {'title': 'x' * 61}, {'title': 5}):
+                with self.assertRaises(ValueError):
+                    server._workspace_projects(_ws(project=''), 'create', bad)
+        make.assert_not_called()
+
+    def test_project_limit_failure_is_honest(self):
+        with patch.object(server.workspace_client, 'create_project', return_value=None):
+            with self.assertRaises(ValueError) as caught:
+                server._workspace_projects(_ws(project=''), 'create', {'title': 'X'})
+        self.assertIn('limit', str(caught.exception))
+
+    def test_declarations_are_gated_correctly(self):
+        # File tools must not be offered without a project, project tools must be.
+        names = [d['name'] for d in server._ALL_DECLARATIONS]
+        self.assertIn('workspace_create_project', names)
+        self.assertIn('workspace_list_projects', names)
+        empty = _ws(project='')
+        self.assertIn('workspace_create_project', server._gate_for_test(empty))
+        self.assertNotIn('workspace_write_file', server._gate_for_test(empty))
+        self.assertIn('workspace_write_file', server._gate_for_test(_ws()))
+
