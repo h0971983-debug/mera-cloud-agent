@@ -9,6 +9,8 @@ import more_tools
 import advanced_checks
 from chat_memory import recent_context,context_message
 from multiuser_draft.quota_client import reserve as reserve_guest_usage
+from workspace_draft import client as workspace_client
+from workspace_draft import apk_ledger,apk_storage_adapter,apk_coordinator
 import threading,time
 from collections import deque
 from sandbox_trial.daytona_smoke import run as sandbox_smoke
@@ -21,6 +23,9 @@ ROOT=Path(__file__).resolve().parent
 KEY=os.environ.get('GEMINI_API_KEY','')
 PASSWORD=os.environ.get('AGENT_PASSWORD','')
 MODEL=os.environ.get('GEMINI_MODEL','gemini-3.5-flash-lite')
+WORKSPACE_ENABLED=os.environ.get('WORKSPACE_ENABLED','false')=='true'
+APK_STORAGE_ENABLED=os.environ.get('APK_STORAGE_ENABLED','false')=='true' and WORKSPACE_ENABLED
+apk_upload_lock=threading.Lock()
 if not re.fullmatch(r'[A-Za-z0-9._-]+',MODEL): raise SystemExit('Invalid GEMINI_MODEL')
 if integrations.MODE in ('password','hybrid') and len(PASSWORD)<16: raise SystemExit('Set AGENT_PASSWORD to a long random value (at least 16 characters).')
 if not KEY: raise SystemExit('Set GEMINI_API_KEY in server environment, not in source code.')
@@ -146,7 +151,51 @@ class Handler(BaseHTTPRequestHandler):
   return None,None
  def do_GET(self):
   path=urllib.parse.urlsplit(self.path).path
-  if path=='/api/config':return self.send(200,{'authMode':integrations.MODE,'supabaseUrl':integrations.URL,'publishableKey':integrations.PUBLIC_KEY})
+  if path=='/api/config':return self.send(200,{'authMode':integrations.MODE,'supabaseUrl':integrations.URL,'publishableKey':integrations.PUBLIC_KEY,'workspaceEnabled':WORKSPACE_ENABLED,'apkStorageEnabled':APK_STORAGE_ENABLED})
+  if path in ('/api/workspace/apks','/api/workspace/apk-download'):
+   if not APK_STORAGE_ENABLED:return self.send(404,{'error':'APK storage available nahin hai.'})
+   user,token=self.identity()
+   if not user or not token:return self.send(401,{'error':'Google login zaroori hai.'})
+   headers_sent=False
+   try:
+    params=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+    if path.endswith('/apks'):
+     project=params.get('project',[''])[0]
+     return self.send(200,{'apks':apk_ledger.list_for_user(integrations.URL,integrations.PUBLIC_KEY,token,project)})
+    obj=params.get('id',[''])[0]
+    metadata=apk_ledger.get_for_user(integrations.URL,integrations.PUBLIC_KEY,token,obj)
+    if not metadata:return self.send(404,{'error':'APK nahin mili.'})
+    name=apk_coordinator.filename(metadata['filename']);size=metadata['bytes']
+    storage=apk_storage_adapter.Storage(integrations.URL,os.environ.get('QUOTA_SUPABASE_SECRET_KEY',''))
+    conn,response=storage.open_download(metadata['id'],size)
+    try:
+     headers_sent=True;self.send_response(200);self.send_header('Content-Type','application/vnd.android.package-archive');self.send_header('Content-Disposition','attachment; filename="'+name+'"');self.send_header('Content-Length',str(size));self.send_header('Cache-Control','no-store');self.send_header('X-Content-Type-Options','nosniff');self.end_headers()
+     remaining=size
+     while remaining:
+      chunk=response.read(min(1048576,remaining))
+      if not chunk:break
+      self.wfile.write(chunk);remaining-=len(chunk)
+    finally:conn.close()
+    return
+   except ValueError:
+    if headers_sent:self.close_connection=True;return
+    return self.send(400,{'error':'APK request invalid hai.'})
+   except Exception:
+    if headers_sent:self.close_connection=True;return
+    return self.send(503,{'error':'APK load nahin hui.'})
+  if path in ('/api/workspace/projects','/api/workspace/files','/api/workspace/file'):
+   if not WORKSPACE_ENABLED:return self.send(404,{'error':'Workspace available nahin hai.'})
+   user,token=self.identity()
+   if not user or not token:return self.send(401,{'error':'Google login zaroori hai.'})
+   try:
+    if path.endswith('/projects'):return self.send(200,{'projects':workspace_client.projects(integrations.URL,integrations.PUBLIC_KEY,token)})
+    project=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get('project',[''])[0]
+    if path.endswith('/file'):
+     name=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get('path',[''])[0]
+     return self.send(200,{'files':workspace_client.read_file(integrations.URL,integrations.PUBLIC_KEY,token,project,name)})
+    return self.send(200,{'files':workspace_client.files(integrations.URL,integrations.PUBLIC_KEY,token,project)})
+   except ValueError:return self.send(400,{'error':'Project ID invalid hai.'})
+   except Exception:return self.send(503,{'error':'Workspace load nahin hua.'})
   if path=='/api/conversations':
    user,token=self.identity()
    if not user or not token:return self.send(401,{'error':'Google login zaroori hai.'})
@@ -170,6 +219,60 @@ class Handler(BaseHTTPRequestHandler):
    integrations.history(token,'DELETE',user['id']);return self.send(200,{'ok':True})
   except Exception:return self.send(503,{'error':'History delete nahin hui.'})
  def do_POST(self):
+  apk_path=urllib.parse.urlsplit(self.path).path
+  if apk_path in ('/api/workspace/apk-upload','/api/workspace/apk-delete'):
+   if not APK_STORAGE_ENABLED:return self.send(404,{'error':'APK storage available nahin hai.'})
+   user,token=self.identity()
+   if not user or not token:return self.send(401,{'error':'Google login zaroori hai.'})
+   if not apk_upload_lock.acquire(blocking=False):return self.send(429,{'error':'APK operation chal raha hai. Baad mein try karein.'})
+   try:
+    secret=os.environ.get('QUOTA_SUPABASE_SECRET_KEY','')
+    ledger=apk_ledger.Ledger(integrations.URL,secret);objects=apk_storage_adapter.Storage(integrations.URL,secret)
+    length=int(self.headers.get('Content-Length','0'))
+    if apk_path.endswith('/apk-upload'):
+     if length<1 or length>50_000_000:raise ValueError('Invalid size')
+     params=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+     project=params.get('project',[''])[0];name=params.get('name',[''])[0]
+     self.connection.settimeout(30)
+     obj=apk_coordinator.upload_verified_stream(user['id'],project,name,self.rfile,length,ledger,objects)
+     return self.send(200,{'id':obj})
+    if length<1 or length>1000:raise ValueError('Invalid request')
+    data=json.loads(self.rfile.read(length));obj=data.get('id')
+    if not apk_ledger.get_for_user(integrations.URL,integrations.PUBLIC_KEY,token,obj):return self.send(404,{'error':'APK nahin mili.'})
+    apk_coordinator.delete_verified(user['id'],obj,ledger,objects)
+    return self.send(200,{'ok':True})
+   except (ValueError,TypeError,KeyError,UnicodeError):return self.send(400,{'error':'APK name, project ya size invalid hai.'})
+   except apk_coordinator.PendingError:return self.send(503,{'error':'APK operation confirm nahin hua; quota cleanup check zaroori hai.'})
+   except Exception:return self.send(503,{'error':'APK operation mukammal nahin hua.'})
+   finally:apk_upload_lock.release()
+  if self.path in ('/api/workspace/projects','/api/workspace/files','/api/workspace/delete-file','/api/workspace/delete-project'):
+   if not WORKSPACE_ENABLED:return self.send(404,{'error':'Workspace available nahin hai.'})
+   user,token=self.identity()
+   if not user or not token:return self.send(401,{'error':'Google login zaroori hai.'})
+   try:
+    length=int(self.headers.get('Content-Length','0'))
+    if length<1 or length>220000:raise ValueError()
+    data=json.loads(self.rfile.read(length))
+    if not isinstance(data,dict):raise ValueError()
+    if self.path.endswith('/projects'):
+     project=workspace_client.create_project(integrations.URL,integrations.PUBLIC_KEY,token,data.get('title'))
+     return self.send(200,{'id':project})
+    if self.path.endswith('/delete-file'):
+     workspace_client.delete_file(integrations.URL,integrations.PUBLIC_KEY,token,data.get('project'),data.get('path'),data.get('expected'))
+     return self.send(200,{'ok':True})
+    if self.path.endswith('/delete-project'):
+     workspace_client.delete_project(integrations.URL,integrations.PUBLIC_KEY,token,data.get('project'))
+     return self.send(200,{'ok':True})
+    revision=workspace_client.save_file(integrations.URL,integrations.PUBLIC_KEY,token,data.get('project'),data.get('path'),data.get('content'),data.get('expected'))
+    return self.send(200,{'ok':True,'revision':revision})
+   except (ValueError,TypeError,UnicodeError):return self.send(400,{'error':'File, project ya size invalid hai.'})
+   except urllib.error.HTTPError as e:
+    if e.code==409:
+     if self.path.endswith('/delete-project'):return self.send(409,{'error':'Project delete nahin hua. Pehle iski APK files delete karein.'})
+     return self.send(409,{'error':'File kahin aur badal gayi hai. Apna likha hua matn copy karein aur file dobara kholen.'})
+    if e.code in (400,403):return self.send(400,{'error':'Project access, file ya workspace limit check karein.'})
+    return self.send(503,{'error':'Workspace save nahin hua.'})
+   except Exception:return self.send(503,{'error':'Workspace save nahin hua.'})
   if self.path in ('/api/sandbox-test','/api/python-run','/api/code-run'):
    user,token=self.identity()
    if not user or not token:return self.send(401,{'error':'Pehle owner Google account se login karein.'})

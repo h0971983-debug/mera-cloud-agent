@@ -1,0 +1,34 @@
+import io,tempfile,unittest,uuid
+from workspace_draft.apk_storage_adapter import Storage,StorageError
+OBJ=str(uuid.uuid4())
+class Response:
+ def __init__(self,status,body=b''):self.status=status;self.body=body
+ def read(self,n):return self.body
+class Connection:
+ instances=[];responses=[]
+ def __init__(self,host,timeout):self.host=host;self.headers={};self.chunks=[];Connection.instances.append(self)
+ def putrequest(self,method,path):self.method=method;self.path=path
+ def putheader(self,k,v):self.headers[k]=v
+ def endheaders(self):pass
+ def send(self,b):self.chunks.append(b)
+ def getresponse(self):return Connection.responses.pop(0)
+ def close(self):pass
+ def request(self,method,path,body,headers):self.method=method;self.path=path;self.body=body;self.headers=headers
+class StorageTests(unittest.TestCase):
+ def setUp(self):Connection.instances=[];Connection.responses=[];self.s=Storage('https://example.supabase.co','sb_secret_fake',Connection)
+ def test_streamed_new_object(self):
+  Connection.responses=[Response(200)]
+  with tempfile.NamedTemporaryFile() as f:
+   f.write(b'abc');f.flush();self.s.upload_new(OBJ,f.name,3)
+  c=Connection.instances[-1];self.assertEqual(b''.join(c.chunks),b'abc');self.assertEqual(c.headers['x-upsert'],'false');self.assertNotIn('Authorization',c.headers);self.assertEqual(c.headers['Content-Length'],'3');self.assertEqual(c.path,'/storage/v1/object/workspace-apks/'+OBJ+'.apk')
+ def test_metadata_and_uncertain_absence(self):
+  Connection.responses=[Response(200,b'{"metadata":{"size":3}}'),Response(404),Response(403)]
+  self.assertEqual(self.s.verified_size(OBJ),3);self.assertIs(self.s.exists(OBJ),False)
+  with self.assertRaises(StorageError):self.s.exists(OBJ)
+ def test_url_and_secret_never_untrusted(self):
+  for url in ('http://example.supabase.co','https://evil.example/','https://example.supabase.co/other','https://user@example.supabase.co'):
+   with self.assertRaises(ValueError):Storage(url,'sb_secret_fake')
+  with self.assertRaises(ValueError):Storage('https://example.supabase.co','public-key')
+ def test_deletion_uses_storage_api(self):
+  Connection.responses=[Response(200,b'[]')];self.s.delete(OBJ);c=Connection.instances[-1]
+  self.assertEqual(c.method,'DELETE');self.assertEqual(c.path,'/storage/v1/object/workspace-apks');self.assertIn(OBJ.encode(),c.body)
