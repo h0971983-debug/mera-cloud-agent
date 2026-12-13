@@ -1,0 +1,167 @@
+import json, os, threading, unittest, urllib.error, urllib.request
+from unittest.mock import patch
+
+os.environ.setdefault('GEMINI_API_KEY', 'test-placeholder')
+os.environ.setdefault('AGENT_PASSWORD', 'test-password-not-real')
+import server
+from sandbox_trial import html_app
+
+PROJECT = 'a761c5a3-e0b5-4bd1-b8ab-c954997e9685'
+APK = b'PK\x03\x04' + b'y' * 80
+HTML = '<!doctype html><html><body><h1>Meri dukaan</h1></body></html>'
+
+
+class HtmlAppTests(unittest.TestCase):
+    def test_html_becomes_a_webview_project(self):
+        files = html_app.project_from_html('Meri Dukaan', HTML)
+        self.assertIn('assets/index.html', files)
+        self.assertEqual(files['assets/index.html'], HTML)
+        self.assertIn('com.agent.webapp', files['AndroidManifest.xml'])
+        self.assertIn('WebView', files['java/com/agent/webapp/MainActivity.java'])
+        self.assertIn('Meri Dukaan', files['res/values/strings.xml'])
+        # No internet permission anywhere: the page cannot send data out.
+        self.assertNotIn('INTERNET', files['AndroidManifest.xml'])
+
+    def test_fragment_and_bad_inputs(self):
+        files = html_app.project_from_html('X', '<h1>sirf hissa</h1>')
+        self.assertIn('<html', files['assets/index.html'].lower())
+        with self.assertRaises(html_app.HtmlAppError):
+            html_app.project_from_html('X', 'a' * 200001)
+        with self.assertRaises(html_app.HtmlAppError):
+            html_app.project_from_html('X', 123)
+
+    def test_label_is_cleaned(self):
+        self.assertEqual(html_app.clean_label('  <b>Meri</b>   App '), 'b Meri /b App')
+        self.assertEqual(html_app.clean_label(''), 'Meri App')
+
+
+class ChatApkActionTests(unittest.TestCase):
+    def owner(self):
+        return {'id': 'u1'}
+
+    def build(self, patches, args, data=None):
+        with patches():
+            action = server._chat_apk_action(self.owner(), 'user-token', data or {'workspace_project': PROJECT})
+            return action(args) if action else {'error': 'unavailable'}
+
+    def env(self):
+        from contextlib import contextmanager
+        @contextmanager
+        def ctx():
+            with patch.object(server, 'APK_STORAGE_ENABLED', True), \
+                 patch.object(server.integrations, 'AUDIENCE', 'test_google'), \
+                 patch.object(server.integrations, 'is_owner', return_value=True), \
+                 patch.object(server.integrations, 'URL', 'https://example.supabase.co'), \
+                 patch.dict(os.environ, {'DAYTONA_API_KEY': 'x', 'QUOTA_SUPABASE_SECRET_KEY': 'sb_secret_fake'}), \
+                 patch.object(server, '_daytona', return_value=(object(), object())), \
+                 patch.object(server.apk_builder, 'build_apk', return_value=(APK, 'APK READY')), \
+                 patch.object(server.apk_coordinator, 'upload_verified_stream', return_value=PROJECT) as store:
+                self.store = store
+                yield
+        return ctx
+
+    def test_html_request_builds_and_stores_an_apk(self):
+        result = self.build(self.env(), {'mode': 'html', 'title': 'Meri Dukaan', 'html': HTML})
+        self.assertTrue(result['built'])
+        self.assertEqual(result['name'], 'Meri-Dukaan.apk')
+        self.assertEqual(result['bytes'], len(APK))
+        args = self.store.call_args.args
+        self.assertEqual(args[0], 'u1')
+        self.assertEqual(args[2], 'Meri-Dukaan.apk')
+
+    def test_project_mode_uses_the_saved_android_files(self):
+        manifest = '<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.hello"><application android:label="Hi"/></manifest>'
+        with patch.object(server, 'APK_STORAGE_ENABLED', True), \
+             patch.object(server.integrations, 'AUDIENCE', 'test_google'), \
+             patch.object(server.integrations, 'is_owner', return_value=True), \
+             patch.object(server.integrations, 'URL', 'https://example.supabase.co'), \
+             patch.dict(os.environ, {'DAYTONA_API_KEY': 'x', 'QUOTA_SUPABASE_SECRET_KEY': 'sb_secret_fake'}), \
+             patch.object(server, '_daytona', return_value=(object(), object())), \
+             patch.object(server.workspace_client, 'files', return_value=[{'path': 'AndroidManifest.xml'}]), \
+             patch.object(server.workspace_client, 'read_file', return_value=[{'path': 'AndroidManifest.xml', 'content': manifest, 'revision': PROJECT}]), \
+             patch.object(server.apk_builder, 'build_apk', return_value=(APK, 'ok')) as build, \
+             patch.object(server.apk_coordinator, 'upload_verified_stream', return_value=PROJECT):
+            action = server._chat_apk_action(self.owner(), 't', {'workspace_project': PROJECT})
+            result = action({'mode': 'project'})
+        self.assertTrue(result['built'])
+        self.assertEqual(build.call_args.args[2], {'AndroidManifest.xml': manifest})
+
+    def test_only_one_build_per_message(self):
+        with patch.object(server, 'APK_STORAGE_ENABLED', True), \
+             patch.object(server.integrations, 'AUDIENCE', 'test_google'), \
+             patch.object(server.integrations, 'is_owner', return_value=True), \
+             patch.object(server.integrations, 'URL', 'https://example.supabase.co'), \
+             patch.dict(os.environ, {'DAYTONA_API_KEY': 'x', 'QUOTA_SUPABASE_SECRET_KEY': 'sb_secret_fake'}), \
+             patch.object(server, '_daytona', return_value=(object(), object())), \
+             patch.object(server.apk_builder, 'build_apk', return_value=(APK, 'ok')) as build, \
+             patch.object(server.apk_coordinator, 'upload_verified_stream', return_value=PROJECT):
+            action = server._chat_apk_action(self.owner(), 't', {'workspace_project': PROJECT})
+            first = action({'mode': 'html', 'title': 'A', 'html': HTML})
+            second = action({'mode': 'html', 'title': 'B', 'html': HTML})
+        self.assertTrue(first['built'])
+        self.assertIn('error', second)
+        self.assertEqual(build.call_count, 1)
+
+    def test_guest_and_missing_setup_get_no_action(self):
+        with patch.object(server, 'APK_STORAGE_ENABLED', False), \
+             patch.dict(os.environ, {'DAYTONA_API_KEY': 'x'}):
+            self.assertIsNone(server._chat_apk_action(self.owner(), 't', {}))
+        with patch.object(server, 'APK_STORAGE_ENABLED', True), \
+             patch.object(server.integrations, 'AUDIENCE', 'all_google'), \
+             patch.object(server.integrations, 'is_owner', return_value=False), \
+             patch.dict(os.environ, {'DAYTONA_API_KEY': 'x'}):
+            self.assertIsNone(server._chat_apk_action({'id': 'guest'}, 't', {}))
+
+    def test_build_failure_is_reported_honestly(self):
+        with patch.object(server, 'APK_STORAGE_ENABLED', True), \
+             patch.object(server.integrations, 'AUDIENCE', 'test_google'), \
+             patch.object(server.integrations, 'is_owner', return_value=True), \
+             patch.object(server.integrations, 'URL', 'https://example.supabase.co'), \
+             patch.dict(os.environ, {'DAYTONA_API_KEY': 'x', 'QUOTA_SUPABASE_SECRET_KEY': 'sb_secret_fake'}), \
+             patch.object(server, '_daytona', return_value=(object(), object())), \
+             patch.object(server.apk_builder, 'build_apk', side_effect=server.apk_builder.BuildError('javac failed')), \
+             patch.object(server.apk_coordinator, 'upload_verified_stream') as store:
+            action = server._chat_apk_action(self.owner(), 't', {'workspace_project': PROJECT})
+            result = action({'mode': 'html', 'title': 'A', 'html': HTML})
+        self.assertIn('error', result)
+        self.assertIn('javac failed', result['error'])
+        store.assert_not_called()
+
+    def test_tool_is_only_offered_when_the_action_exists(self):
+        seen = {}
+        def fake_model(contents):
+            seen['names'] = [d['name'] for d in server.TOOLS[0]['functionDeclarations']]
+            return {'candidates': [{'content': {'parts': [{'text': 'ok'}]}}]}
+        with patch.object(server, 'model_call', side_effect=fake_model):
+            server.ask('hello')
+        self.assertNotIn('build_apk_from_chat', seen['names'])
+        with patch.object(server, 'model_call', side_effect=fake_model):
+            server.ask('hello', apk_action=lambda args: {'error': 'x'})
+        self.assertIn('build_apk_from_chat', seen['names'])
+
+
+class ChatRouteReturnsApks(unittest.TestCase):
+    def setUp(self):
+        self.http = server.ThreadingHTTPServer(('127.0.0.1', 0), server.Handler)
+        threading.Thread(target=self.http.serve_forever, daemon=True).start()
+        self.base = 'http://127.0.0.1:%s' % self.http.server_port
+
+    def tearDown(self):
+        self.http.shutdown(); self.http.server_close()
+
+    def test_reply_includes_built_apk_for_the_page(self):
+        reply = {'reply': 'APK ban gayi', 'tools': ['build_apk_from_chat'], 'files': [], 'edits': [],
+                 'apks': [{'name': 'Meri-Dukaan.apk', 'bytes': 100, 'id': PROJECT}]}
+        with patch.object(server, 'WORKSPACE_ENABLED', True), \
+             patch.object(server.Handler, 'identity', return_value=({'id': 'u1'}, 't')), \
+             patch.object(server, 'ask', return_value=reply), \
+             patch.object(server.integrations, 'history', return_value=None):
+            req = urllib.request.Request(self.base + '/api/chat', data=json.dumps({'message': 'apk bana do'}).encode(),
+                                         headers={'Content-Type': 'application/json', 'Authorization': 'Bearer t'}, method='POST')
+            with urllib.request.urlopen(req, timeout=10) as r:
+                data = json.load(r)
+        self.assertEqual(data['apks'][0]['name'], 'Meri-Dukaan.apk')
+
+
+if __name__ == '__main__':
+    unittest.main()
