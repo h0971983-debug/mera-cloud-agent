@@ -153,7 +153,7 @@ class Handler(BaseHTTPRequestHandler):
    global sandbox_last_attempt
    if not sandbox_lock.acquire(blocking=False):return self.send(429,{'error':'Sandbox test pehle se chal raha hai.'})
    try:
-    if time.monotonic()-sandbox_last_attempt<120:return self.send(429,{'error':'Dobara test ke liye 2 minute intezar karein.'})
+    if time.monotonic()-sandbox_last_attempt<5:return self.send(429,{'error':'Dobara code chalane ke liye 5 second intezar karein.'})
     sandbox_last_attempt=time.monotonic()
     from daytona import Daytona,CreateSandboxFromSnapshotParams
     if code is None:
