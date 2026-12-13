@@ -4,6 +4,7 @@ import tools
 import integrations
 import threading,time
 from sandbox_trial.daytona_smoke import run as sandbox_smoke
+from sandbox_trial.python_runner import run_python
 from http.server import ThreadingHTTPServer,BaseHTTPRequestHandler
 from pathlib import Path
 
@@ -109,17 +110,28 @@ class Handler(BaseHTTPRequestHandler):
    integrations.history(token,'DELETE',user['id']);return self.send(200,{'ok':True})
   except Exception:return self.send(503,{'error':'History delete nahin hui.'})
  def do_POST(self):
-  if self.path=='/api/sandbox-test':
+  if self.path in ('/api/sandbox-test','/api/python-run'):
    user,token=self.identity()
    if not user or not token:return self.send(401,{'error':'Pehle owner Google account se login karein.'})
    if not os.environ.get('DAYTONA_API_KEY'):return self.send(503,{'error':'Daytona key abhi set nahin hai.'})
+   code=None
+   if self.path=='/api/python-run':
+    try:
+     length=int(self.headers.get('Content-Length','0'))
+     if length<1 or length>30000:raise ValueError()
+     data=json.loads(self.rfile.read(length));code=data.get('code')
+     if not isinstance(code,str) or not code.strip() or len(code.encode('utf-8'))>12000:raise ValueError()
+    except (ValueError,TypeError,UnicodeError,json.JSONDecodeError):return self.send(400,{'error':'Python code sahi nahin ya bohat bara hai.'})
    global sandbox_last_attempt
    if not sandbox_lock.acquire(blocking=False):return self.send(429,{'error':'Sandbox test pehle se chal raha hai.'})
    try:
     if time.monotonic()-sandbox_last_attempt<120:return self.send(429,{'error':'Dobara test ke liye 2 minute intezar karein.'})
     sandbox_last_attempt=time.monotonic()
     from daytona import Daytona,CreateSandboxFromSnapshotParams
-    result=sandbox_smoke(Daytona(),CreateSandboxFromSnapshotParams)
+    if code is None:
+     result=sandbox_smoke(Daytona(),CreateSandboxFromSnapshotParams)
+     return self.send(200,{'result':result,'deleted':True})
+    result=run_python(Daytona(),CreateSandboxFromSnapshotParams,code)
     return self.send(200,{'result':result,'deleted':True})
    except Exception as e:
     print('sandbox_test_error type='+type(e).__name__,flush=True)
