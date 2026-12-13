@@ -9,6 +9,7 @@ import more_tools
 import advanced_checks
 from chat_memory import recent_context,context_message
 import threading,time
+from collections import deque
 from sandbox_trial.daytona_smoke import run as sandbox_smoke
 from sandbox_trial.python_runner import run_python
 from sandbox_trial.multilang_runner import run_code
@@ -112,6 +113,19 @@ def ask(message, web=False, file_text=None, github_allowed=False, history_contex
  raise ValueError('Tool steps ki limit poori ho gai.')
 sandbox_lock=threading.Lock()
 sandbox_last_attempt=0
+password_lock=threading.Lock()
+password_attempts=deque()
+def password_allowed(token):
+ # Instance-wide limit; Google authentication is separate and unaffected.
+ now=time.monotonic()
+ with password_lock:
+  while password_attempts and now-password_attempts[0]>=60:password_attempts.popleft()
+  if len(password_attempts)>=5:return False
+  password_attempts.append(now)
+  try:valid=hmac.compare_digest(token.encode('utf-8'),PASSWORD.encode('utf-8'))
+  except (UnicodeError,AttributeError):valid=False
+  if valid:password_attempts.clear()
+  return valid
 class Handler(BaseHTTPRequestHandler):
  def log_message(self,format,*args): pass
  def send(self,status,body,ctype='application/json; charset=utf-8'):
@@ -124,7 +138,7 @@ class Handler(BaseHTTPRequestHandler):
   if integrations.MODE in ('hybrid','google'):
    user=integrations.user_for_token(token)
    if user:return user,token
-  if integrations.MODE in ('hybrid','password') and hmac.compare_digest(token,PASSWORD):return {'id':None},None
+  if integrations.MODE in ('hybrid','password') and password_allowed(token):return {'id':None},None
   return None,None
  def do_GET(self):
   path=urllib.parse.urlsplit(self.path).path
