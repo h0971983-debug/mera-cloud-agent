@@ -1,13 +1,23 @@
 """Server-only draft ledger RPC client, plus user-token-protected metadata reads."""
-import json,os,re,urllib.parse,urllib.request,uuid
+import json,os,re,urllib.error,urllib.parse,urllib.request,uuid
 from workspace_draft.apk_prototype import uid
+
+class LedgerError(RuntimeError):
+ def __init__(self,status,message=''):
+  self.status=status
+  super().__init__(message or ('Ledger request failed ('+str(status)+')'))
 
 def _req(base,key,token,path,body=None):
  if not re.fullmatch(r'https://[a-z0-9-]+\.supabase\.co',base):raise ValueError('Invalid host')
  headers={'apikey':key,'Content-Type':'application/json'}
  if token:headers['Authorization']='Bearer '+token
  req=urllib.request.Request(base+'/rest/v1/'+path,data=json.dumps(body).encode() if body is not None else None,headers=headers,method='POST' if body is not None else 'GET')
- with urllib.request.urlopen(req,timeout=15) as response:raw=response.read(65536)
+ try:
+  with urllib.request.urlopen(req,timeout=15) as response:raw=response.read(65536)
+ except urllib.error.HTTPError as exc:
+  raise LedgerError(exc.code) from None
+ except urllib.error.URLError:
+  raise LedgerError(0) from None
  return json.loads(raw) if raw else None
 
 class Ledger:
@@ -19,6 +29,7 @@ class Ledger:
  def reserve(self,owner,project,name,length):return self._call('apk_reserve',{'p_owner':uid(owner),'p_project':uid(project),'p_filename':name,'p_bytes':length})
  def mark_ready(self,owner,obj):return self._call('apk_mark_ready',{'p_owner':uid(owner),'p_id':uid(obj)})
  def mark_deleting(self,owner,obj):return self._call('apk_mark_deleting',{'p_owner':uid(owner),'p_id':uid(obj)})
+ def admin_release(self,obj):return self._call('apk_admin_release',{'p_id':uid(obj)})
  def release_deleted(self,owner,obj):return self._call('apk_release_after_delete',{'p_owner':uid(owner),'p_id':uid(obj)})
 
 def list_for_user(url,key,token,project):

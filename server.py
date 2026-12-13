@@ -603,16 +603,37 @@ class Handler(BaseHTTPRequestHandler):
   try:
    key_bytes=apk_signer.create_keystore(password)
    print_on=apk_signer.fingerprint(key_bytes,password)
-  except apk_signer.SigningError as exc:return self.send(502,{'error':str(exc)[:200]})
-  try:
-   reservation=ledger.put_key(user['id'],project.strip(),len(key_bytes))
-   key_id=str(reservation)
-   objects.upload_new(key_id, _tempfile_for(key_bytes), len(key_bytes))
-   if objects.verified_size(key_id)!=len(key_bytes):raise RuntimeError('size')
-   _mark_key_ready(ledger,key_id)
+  except apk_signer.SigningError as exc:return self.send(502,{'error':'Key ban nahin saki: '+str(exc)[:160],'code':'keytool'})
   except Exception as exc:
-   print('signing_key_error type='+type(exc).__name__,flush=True)
-   return self.send(503,{'error':'Key save nahin hui. Dobara koshish karein.'})
+   return self.send(502,{'error':'Key banane wale tools Render par nahin mile (keytool).','code':'keytool_missing','detail':type(exc).__name__})
+  key_id=None
+  try:
+   key_id=ledger.put_key(user['id'],project.strip(),len(key_bytes))
+   temp=_tempfile_for(key_bytes)
+   try:objects.upload_new(str(key_id),temp,len(key_bytes))
+   finally:
+    try:os.unlink(temp)
+    except OSError:pass
+   if objects.verified_size(str(key_id))!=len(key_bytes):raise RuntimeError('size mismatch')
+  except apk_ledger.LedgerError as exc:
+   if exc.status==404 or exc.status==400:
+    return self.send(403,{'error':'Ye project aapka nahin hai ya mojood nahin. Project dobara chunain aur koshish karein.','code':'project'})
+   if exc.status==409:return self.send(409,{'error':'Signing key pehle se mojood hai.','code':'exists'})
+   if exc.status==403:return self.send(503,{'error':'Database permission masla (service_role).','code':'db_permission'})
+   return self.send(503,{'error':'Database tak rasai nahin hui.','code':'db'})
+  except apk_storage_adapter.StorageError as exc:
+   # Roll the ledger row back so the user can try again.
+   try:
+    if key_id:
+     objects.delete(str(key_id));ledger.admin_release(str(key_id))
+   except Exception:pass
+   return self.send(503,{'error':'Storage mein key save nahin hui: '+str(exc)[:120],'code':'storage'})
+  except Exception as exc:
+   try:
+    if key_id:
+     objects.delete(str(key_id));ledger.admin_release(str(key_id))
+   except Exception:pass
+   return self.send(503,{'error':'Key save nahin hui.','code':'unknown','detail':type(exc).__name__})
   return self.send(200,{'ok':True,'fingerprint':print_on})
 
  def do_POST(self):

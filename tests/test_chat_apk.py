@@ -237,6 +237,40 @@ class SigningKeyRouteTests(unittest.TestCase):
             status, data = self.post({'project': PROJECT, 'password': 'short', 'confirm': 'short'})
         self.assertEqual(status, 400)
 
+    def test_wrong_project_gives_a_clear_message(self):
+        with self.ctx(), \
+             patch.object(server.apk_ledger, 'signing_key', return_value=None), \
+             patch.object(server.apk_signer, 'create_keystore', return_value=b'k' * 4310), \
+             patch.object(server.apk_signer, 'fingerprint', return_value='AA:BB'), \
+             patch.object(server.apk_ledger.Ledger, 'put_key', side_effect=server.apk_ledger.LedgerError(404)):
+            status, data = self.post({'project': PROJECT, 'password': 'password-12345', 'confirm': 'password-12345'})
+        self.assertEqual(status, 403)
+        self.assertEqual(data['code'], 'project')
+        self.assertIn('project', data['error'].lower())
+
+    def test_storage_failure_rolls_the_row_back(self):
+        with self.ctx(), \
+             patch.object(server.apk_ledger, 'signing_key', return_value=None), \
+             patch.object(server.apk_signer, 'create_keystore', return_value=b'k' * 4310), \
+             patch.object(server.apk_signer, 'fingerprint', return_value='AA:BB'), \
+             patch.object(server.apk_ledger.Ledger, 'put_key', return_value=PROJECT), \
+             patch.object(server.apk_ledger.Ledger, 'admin_release') as release, \
+             patch.object(server.apk_storage_adapter.Storage, 'upload_new', side_effect=server.apk_storage_adapter.StorageError('boom')), \
+             patch.object(server.apk_storage_adapter.Storage, 'delete') as delete:
+            status, data = self.post({'project': PROJECT, 'password': 'password-12345', 'confirm': 'password-12345'})
+        self.assertEqual(status, 503)
+        self.assertEqual(data['code'], 'storage')
+        self.assertTrue(delete.called)
+        self.assertTrue(release.called)
+
+    def test_keytool_missing_is_named(self):
+        with self.ctx(), \
+             patch.object(server.apk_ledger, 'signing_key', return_value=None), \
+             patch.object(server.apk_signer, 'create_keystore', side_effect=FileNotFoundError('keytool')):
+            status, data = self.post({'project': PROJECT, 'password': 'password-12345', 'confirm': 'password-12345'})
+        self.assertEqual(status, 502)
+        self.assertEqual(data['code'], 'keytool_missing')
+
     def test_key_is_created_once_and_password_is_not_echoed(self):
         with self.ctx(), \
              patch.object(server.apk_ledger, 'signing_key', return_value=None), \
