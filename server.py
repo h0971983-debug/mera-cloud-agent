@@ -159,6 +159,29 @@ def _apk_raw(apk_bytes,member,mode,max_bytes=120000):
             'truncated':len(text) > max_bytes}
 
 
+def _prepare_build(files,project,label,ledger,owner):
+    """Stamp a fresh versionCode/versionName and add a launcher icon when missing.
+
+    Returns (files, info). Never raises: a versioning problem must not stop a build.
+    """
+    info={'version_code':None,'version_name':None,'icon_added':False}
+    try:
+        current_code,current_name=apk_builder.manifest_version(files.get(apk_builder.MANIFEST,''))
+        code=apk_ledger.next_version(integrations.URL,os.environ.get('QUOTA_SUPABASE_SECRET_KEY',''),owner,project) if ledger else 1
+        # Respect a higher number the author already chose.
+        try:code=max(code,int(current_code or 0))
+        except ValueError:pass
+        name='1.'+str(max(0,code-1)) if code>1 else '1.0'
+        if current_name and current_name.strip():name=current_name.strip()[:24]
+        files=dict(files)
+        files[apk_builder.MANIFEST]=apk_builder.set_version(files[apk_builder.MANIFEST],code,name)
+        files,added=apk_builder.with_icon(files,label or apk_builder.suggested_name(files).replace('.apk',''))
+        info.update({'version_code':code,'version_name':name,'icon_added':added})
+    except Exception as exc:
+        print('build_prepare_error type='+type(exc).__name__,flush=True)
+    return files,info
+
+
 def _remember_source(ledger,object_id,source):
     """Store the code snapshot with the APK. Best effort: an APK without a snapshot
     still works, it just says the code was not saved."""
@@ -488,7 +511,15 @@ def _chat_apk_action(user, token, data):
         project = project.strip()
         if mode == 'html':
             try:
-                files = html_app.project_from_html(args.get('title') or 'Meri App', args.get('html'))
+                # The version comes from the ledger, so each build can install over the last.
+                next_code = 1
+                if project:
+                    try:
+                        next_code = apk_ledger.next_version(integrations.URL, secret, user['id'], project)
+                    except Exception:
+                        next_code = 1
+                files = html_app.project_from_html(args.get('title') or 'Meri App', args.get('html'),
+                                                   version_code=next_code, version_name='1.0' if next_code == 1 else '1.' + str(next_code - 1))
             except html_app.HtmlAppError as exc:
                 return {'error': str(exc)}
             label = args.get('title') or 'Meri App'
@@ -511,6 +542,9 @@ def _chat_apk_action(user, token, data):
             label = None
         else:
             return {'error': 'mode html ya project hona chahiye.'}
+        files, build_info = _prepare_build(files, project, label,
+                                           apk_ledger.Ledger(integrations.URL, secret) if secret else None,
+                                           user['id'])
         try:
             apk_builder.plan(files)
         except apk_builder.BuildError as exc:
@@ -547,8 +581,12 @@ def _chat_apk_action(user, token, data):
                     else 'APK unsigned hai: signing key set nahin hai ya sign fail hua (' + sign_status + '). Install se pehle sign karna hoga.')
             source = _apk_sources(files)
             _remember_source(ledger, object_id, source)
+            if build_info.get('version_code'):
+                try:ledger.set_version(object_id,build_info['version_code'],build_info['version_name'])
+                except Exception:pass
             return {'built': True, 'name': name, 'bytes': len(apk_bytes), 'id': object_id,
-                    'signing': sign_status, 'note': note, 'source': source}
+                    'signing': sign_status, 'note': note, 'source': source,
+                    'version_code': build_info.get('version_code'), 'version_name': build_info.get('version_name')}
         finally:
             apk_upload_lock.release()
     return action
@@ -843,9 +881,11 @@ class Handler(BaseHTTPRequestHandler):
     except Exception:continue
     if isinstance(rows,list) and len(rows)==1 and isinstance(rows[0].get('content'),str):
      files[name]=rows[0]['content']
+   secret=os.environ.get('QUOTA_SUPABASE_SECRET_KEY','')
+   files,build_info=_prepare_build(files,project,None,
+                                   apk_ledger.Ledger(integrations.URL,secret) if secret else None,user['id'])
    try:apk_builder.plan(files)
    except apk_builder.BuildError as exc:return self.send(400,{'error':str(exc)})
-   secret=os.environ.get('QUOTA_SUPABASE_SECRET_KEY','')
    ledger=apk_ledger.Ledger(integrations.URL,secret);objects=apk_storage_adapter.Storage(integrations.URL,secret)
    keystore,key_password=_signing_material(user,objects)
    client,params_type=_daytona()
@@ -874,7 +914,11 @@ class Handler(BaseHTTPRequestHandler):
    except apk_coordinator.PendingError:return self.send(503,{'error':'APK bani, lekin storage confirm nahin hui; quota cleanup zaroori hai.'})
    except Exception:return self.send(503,{'error':'APK bani, lekin save nahin hui.'})
    _remember_source(ledger,object_id,_apk_sources(files))
-   return self.send(200,{'ok':True,'id':object_id,'name':name,'bytes':len(apk_bytes),'signing':sign_status})
+   if build_info.get('version_code'):
+    try:ledger.set_version(object_id,build_info['version_code'],build_info['version_name'])
+    except Exception:pass
+   return self.send(200,{'ok':True,'id':object_id,'name':name,'bytes':len(apk_bytes),'signing':sign_status,
+                         'version_code':build_info.get('version_code'),'version_name':build_info.get('version_name')})
   finally:apk_upload_lock.release()
 
  def _apk_check(self,user):

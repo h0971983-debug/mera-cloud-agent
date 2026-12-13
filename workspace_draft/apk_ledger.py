@@ -27,6 +27,8 @@ class Ledger:
  def _call(self,name,data):return _req(self.url,self.secret,None,'rpc/'+name,data)
  def put_key(self,owner,project,length):return self._call('apk_admin_put_key',{'p_owner':uid(owner),'p_project':uid(project),'p_bytes':length})
  def reserve(self,owner,project,name,length):return self._call('apk_reserve',{'p_owner':uid(owner),'p_project':uid(project),'p_filename':name,'p_bytes':length})
+ def set_version(self,obj,code,name):
+  return _req(self.url,self.secret,None,'workspace_apks?id=eq.'+uid(obj),{'version_code':int(code),'version_name':str(name)[:24]},'PATCH')
  def set_source(self,obj,text):
   # A compact snapshot of the code that produced the APK; shown on demand.
   return _req(self.url,self.secret,None,'workspace_apks?id=eq.'+uid(obj),{'source':text},'PATCH')
@@ -38,7 +40,7 @@ class Ledger:
 def list_for_user(url,key,token,project):
  # Key rows are never listed: they are not APKs and must not be downloadable.
  project=uid(project)
- return _req(url,key,token,'workspace_apks?select=id,filename,bytes,created_at&project_id=eq.'+project+'&status=eq.ready&order=created_at.desc&limit=200')
+ return _req(url,key,token,'workspace_apks?select=id,filename,bytes,created_at,version_code,version_name&project_id=eq.'+project+'&status=eq.ready&order=created_at.desc&limit=200')
 
 def get_for_user(url,key,token,obj):
  obj=uid(obj)
@@ -58,3 +60,16 @@ def source_for(url,key,token,obj):
     """The saved code snapshot for one APK, or None."""
     rows=_req(url,key,token,'workspace_apks?select=id,filename,source&id=eq.'+uid(obj)+'&status=eq.ready&limit=1')
     return rows[0] if isinstance(rows,list) and len(rows)==1 else None
+
+
+def next_version(url,secret,owner,project):
+    """One past the highest versionCode already stored for this project.
+
+    A build always gets a fresh number, so installing over an older copy works
+    instead of failing with "App not installed".
+    """
+    rows=_req(url,secret,None,'workspace_apks?select=version_code&owner_id=eq.'+uid(owner)
+              +'&project_id=eq.'+uid(project)+'&version_code=not.is.null&order=version_code.desc&limit=1')
+    if isinstance(rows,list) and rows and isinstance(rows[0].get('version_code'),int):
+        return rows[0]['version_code']+1
+    return 1

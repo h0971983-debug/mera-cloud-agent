@@ -134,6 +134,56 @@ def _label_from_manifest(manifest, files):
     return value
 
 
+def manifest_version(manifest):
+    """(versionCode, versionName) as found in the manifest; '' when absent."""
+    code = re.search(r'android:versionCode\s*=\s*"([^"]{0,12})"', manifest or '')
+    name = re.search(r'android:versionName\s*=\s*"([^"]{0,24})"', manifest or '')
+    return (code.group(1) if code else ''), (name.group(1) if name else '')
+
+
+def set_version(manifest, code, name):
+    """Write versionCode/versionName into the manifest, replacing them if present."""
+    if not isinstance(manifest, str) or '<manifest' not in manifest:
+        raise BuildError('AndroidManifest.xml sahi nahin hai.')
+    code, name = str(int(code)), str(name)
+    out = manifest
+    code_re = re.compile(r'android:versionCode\s*=\s*"[^"]{0,12}"')
+    name_re = re.compile(r'android:versionName\s*=\s*"[^"]{0,24}"')
+    if code_re.search(out):
+        out = code_re.sub('android:versionCode="%s"' % code, out, count=1)
+    else:
+        out = re.sub(r'(<manifest\b)', r'\1 android:versionCode="%s"' % code, out, count=1)
+    if name_re.search(out):
+        out = name_re.sub('android:versionName="%s"' % name, out, count=1)
+    else:
+        out = re.sub(r'(<manifest\b)', r'\1 android:versionName="%s"' % name, out, count=1)
+    return out
+
+
+def _escape_xml(text):
+    return (str(text).replace('&', '&amp;').replace('<', '&lt;')
+            .replace('>', '&gt;').replace('"', '&quot;'))
+
+
+def with_icon(files, title):
+    """Add launcher icons and point the manifest at them.
+
+    Written only when the project has no icon yet, so a designer's own artwork is
+    never replaced.
+    """
+    from sandbox_trial import app_icon
+    manifest = files.get(MANIFEST)
+    if not isinstance(manifest, str):
+        return files, False
+    if re.search(r'android:icon\s*=\s*"', manifest):
+        return files, False
+    made = dict(files)
+    for path, data in app_icon.icon_files(title or suggested_name(files)).items():
+        made.setdefault(path, data)
+    made[MANIFEST] = re.sub(r'(<application\b)', r'\1 android:icon="@mipmap/ic_launcher"', manifest, count=1)
+    return made, True
+
+
 def suggested_name(files):
     """A safe file name for the built APK, based on the manifest/label."""
     manifest = files.get(MANIFEST, '')
@@ -196,9 +246,12 @@ def plan(files):
     uploads = []
     for path in keep:
         content = files[path]
-        if not isinstance(content, str):
-            raise BuildError('File ka content text hona chahiye (binary abhi support nahin).')
-        data = content.encode('utf-8')
+        if isinstance(content, (bytes, bytearray)):
+            data = bytes(content)
+        elif isinstance(content, str):
+            data = content.encode('utf-8')
+        else:
+            raise BuildError('File ka content text ya bytes hona chahiye.')
         if len(data) > LIMITS['max_file_bytes']:
             raise BuildError('Har file 200000 bytes tak honi chahiye.')
         total += len(data)

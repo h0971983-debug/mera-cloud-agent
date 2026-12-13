@@ -11,7 +11,7 @@ TITLE_LIMIT = 60
 HTML_LIMIT = 200000
 
 MANIFEST = '''<?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="__PACKAGE__">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="__PACKAGE__" android:versionCode="__CODE__" android:versionName="__NAME__">
   <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="36"/>
   <application android:label="@string/app_name" android:hasCode="true">
     <activity android:name=".MainActivity" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden">
@@ -79,7 +79,7 @@ def clean_label(title):
     return text[:TITLE_LIMIT]
 
 
-def project_from_html(title, html=None):
+def project_from_html(title, html=None, version_code=1, version_name='1.0', with_icon=True):
     """Build the file set for one HTML-to-APK app."""
     label = clean_label(title)
     if html is None or not str(html).strip():
@@ -95,9 +95,19 @@ def project_from_html(title, html=None):
         body = ('<!doctype html><html><head><meta charset="utf-8">'
                 '<meta name="viewport" content="width=device-width,initial-scale=1">'
                 '<title>' + label + '</title></head><body>' + body + '</body></html>')
-    return {
-        'AndroidManifest.xml': MANIFEST.replace('__PACKAGE__', PACKAGE),
+    manifest = (MANIFEST.replace('__PACKAGE__', PACKAGE)
+                .replace('__CODE__', str(int(version_code)))
+                .replace('__NAME__', str(version_name)[:24]))
+    files = {
+        'AndroidManifest.xml': manifest,
         'res/values/strings.xml': STRINGS.replace('__LABEL__', label),
         'java/com/agent/webapp/MainActivity.java': ACTIVITY.replace('__PACKAGE__', PACKAGE),
         'assets/index.html': body,
     }
+    if with_icon:
+        from sandbox_trial import app_icon
+        for path, data in app_icon.icon_files(label).items():
+            files[path] = data
+        files['AndroidManifest.xml'] = files['AndroidManifest.xml'].replace(
+            '<application ', '<application android:icon="@mipmap/ic_launcher" ')
+    return files

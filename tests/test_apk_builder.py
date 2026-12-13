@@ -65,11 +65,17 @@ class PlanTests(unittest.TestCase):
         with self.assertRaises(ab.BuildError):
             ab.plan(files)
 
-    def test_uploaded_files_must_be_text_and_small(self):
+    def test_uploaded_files_must_be_text_or_bytes_and_small(self):
         files = project(); files['java/A.java'] = 'x' * 200001
         with self.assertRaises(ab.BuildError):
             ab.plan(files)
-        files = project(); files['java/A.java'] = b'PK\x03\x04'
+        # bytes are allowed now, so launcher icons can be uploaded...
+        files = project(); files['res/mipmap-mdpi/ic_launcher.png'] = b'\x89PNG\r\n\x1a\n' + b'x' * 40
+        uploads, _ = ab.plan(files)
+        png = [data for path, data in uploads if path.endswith('.png')]
+        self.assertEqual(len(png), 1)
+        # ...but anything that is neither text nor bytes is still refused.
+        files = project(); files['java/A.java'] = 12345
         with self.assertRaises(ab.BuildError):
             ab.plan(files)
 
