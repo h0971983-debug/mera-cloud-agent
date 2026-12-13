@@ -107,6 +107,58 @@ def _gate_for_test(workspace):
     """Names of the workspace tools a request with this context would offer."""
     return [d['name'] for d in _ALL_DECLARATIONS if d['name'].startswith('workspace_') and _gate(d,workspace)]
 
+def _safe_member(name):
+    """Only plain members inside the archive: no absolute paths, no traversal."""
+    if not isinstance(name,str) or not name or len(name) > 200:return False
+    if name.startswith('/') or '\\' in name:return False
+    return all(seg not in ('','.','..') for seg in name.split('/'))
+
+
+def _apk_entries(apk_bytes):
+    """What is actually inside the APK, with sizes and whether it reads as text."""
+    import io as _io, zipfile
+    out=[]
+    with zipfile.ZipFile(_io.BytesIO(apk_bytes)) as archive:
+        for info in archive.infolist():
+            if info.is_dir():continue
+            out.append({'name':info.filename,'bytes':info.file_size})
+    return out[:60]
+
+
+def _apk_raw(apk_bytes,member,mode,max_bytes=120000):
+    """One file from inside the APK: 'hex' shows the raw bytes like a binary viewer,
+    'text' decodes it when it really is text, 'info' only reports the size."""
+    import io as _io, zipfile
+    if not _safe_member(member):raise ValueError('Entry ka naam sahi nahin hai.')
+    with zipfile.ZipFile(_io.BytesIO(apk_bytes)) as archive:
+        try:info=archive.getinfo(member)
+        except KeyError:raise ValueError('Ye file APK ke andar nahin hai.') from None
+        if info.file_size > 50_000_000:raise ValueError('Ye file bohat bari hai.')
+        data=archive.read(member)
+    if mode == 'info':
+        return {'member':member,'bytes':len(data),'mode':'info'}
+    if mode == 'hex':
+        chunk=data[:max_bytes]
+        rows=[]
+        for offset in range(0,len(chunk),16):
+            piece=chunk[offset:offset+16]
+            hexpart=' '.join('%02x'%b for b in piece)
+            ascii=''.join(chr(b) if 32 <= b < 127 else '.' for b in piece)
+            rows.append('%06x  %-47s  |%s|'%(offset,hexpart,ascii))
+        return {'member':member,'bytes':len(data),'mode':'hex','shown':len(chunk),
+                'truncated':len(data) > len(chunk),'lines':rows,'offset_start':0}
+    # text mode: refuse to pretend binary is text
+    try:text=data.decode('utf-8')
+    except UnicodeDecodeError:
+        return {'member':member,'bytes':len(data),'mode':'binary',
+                'note':'Ye binary hai, text nahin. "hex" se raw bytes dekhein.'}
+    if '\x00' in text[:2000]:
+        return {'member':member,'bytes':len(data),'mode':'binary',
+                'note':'Is file ke andar null bytes hain; yeh binary hai. Raw (hex) se bytes dekhein.'}
+    return {'member':member,'bytes':len(data),'mode':'text','content':text[:max_bytes],
+            'truncated':len(text) > max_bytes}
+
+
 def _remember_source(ledger,object_id,source):
     """Store the code snapshot with the APK. Best effort: an APK without a snapshot
     still works, it just says the code was not saved."""
@@ -633,6 +685,11 @@ class Handler(BaseHTTPRequestHandler):
  def do_GET(self):
   path=urllib.parse.urlsplit(self.path).path
   if path=='/api/config':return self.send(200,{'authMode':integrations.MODE,'supabaseUrl':integrations.URL,'publishableKey':integrations.PUBLIC_KEY,'workspaceEnabled':WORKSPACE_ENABLED,'apkStorageEnabled':APK_STORAGE_ENABLED})
+  if path=='/api/workspace/apk-raw':
+   if not APK_STORAGE_ENABLED:return self.send(404,{'error':'APK storage available nahin hai.'})
+   user,token=self.identity()
+   if not user or not token:return self.send(401,{'error':'Google login zaroori hai.'})
+   return self._apk_raw(user,token)
   if path=='/api/workspace/apk-source':
    if not APK_STORAGE_ENABLED:return self.send(404,{'error':'APK storage available nahin hai.'})
    if not WORKSPACE_ENABLED:return self.send(404,{'error':'Workspace available nahin hai.'})
@@ -890,6 +947,33 @@ class Handler(BaseHTTPRequestHandler):
    except Exception:pass
    return self.send(503,{'error':'Key save nahin hui.','code':'unknown','detail':type(exc).__name__})
   return self.send(200,{'ok':True,'fingerprint':print_on})
+
+ def _apk_raw(self,user,token):
+  """Open the APK itself and show what is inside it, raw bytes included."""
+  params=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+  obj=(params.get('id',[''])[0] or '').strip()
+  member=params.get('member',[''])[0] or ''
+  mode=(params.get('mode',['hex'])[0] or 'hex').strip().lower()
+  if not re.fullmatch(r'[0-9a-fA-F-]{36}',obj):return self.send(400,{'error':'APK id sahi nahin hai.'})
+  if mode not in ('hex','text','info'):return self.send(400,{'error':'mode hex, text ya info hona chahiye.'})
+  if not apk_ledger.get_for_user(integrations.URL,integrations.PUBLIC_KEY,token,obj):
+   return self.send(404,{'error':'APK nahin mili.'})
+  ledger,objects=_apk_storage()
+  if ledger is None:return self.send(503,{'error':'APK storage set nahin hai.'})
+  row=apk_ledger.get_for_user(integrations.URL,integrations.PUBLIC_KEY,token,obj)
+  try:
+   apk_bytes=objects.download(obj,int(row.get('bytes') or 0))
+  except Exception:
+   return self.send(503,{'error':'APK file storage se nahin mili.'})
+  try:
+   entries=_apk_entries(apk_bytes)
+   if not member:
+    return self.send(200,{'id':obj,'filename':row.get('filename') or 'app.apk','bytes':len(apk_bytes),'entries':entries})
+   return self.send(200,{'filename':row.get('filename') or 'app.apk','entries':entries,'raw':_apk_raw(apk_bytes,member,mode)})
+  except ValueError as exc:
+   return self.send(400,{'error':str(exc)[:160]})
+  except Exception:
+   return self.send(400,{'error':'APK ke andar yeh file nahin khul saki.'})
 
  def _apk_source(self,user,token):
   """The code snapshot saved with one of the user\'s own APKs."""

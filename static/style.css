@@ -143,3 +143,19 @@ details[open]>summary::before{transform:rotate(90deg)}
 .apk-code{margin:2px 0 10px;border:1px solid var(--line);border-radius:12px;background:#0b0e13;overflow:hidden}
 .apk-code pre{margin:0;padding:12px;overflow:auto;max-height:340px;
   font:12px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace;color:#c8d1e0;white-space:pre}
+
+/* APK panel: Code / Raw tabs, file list, byte dump */
+.apk-tabs{display:flex;gap:6px;padding:8px 10px;border-bottom:1px solid var(--line);background:var(--panel-2)}
+.apk-tabs button{border-color:transparent}
+.apk-tabs button.on{background:var(--accent-soft);border-color:#2c3a63;color:var(--text)}
+.apk-body{max-height:380px;overflow:auto}
+.apk-body>pre{margin:0;padding:12px;font:11.5px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;
+  color:#c8d1e0;white-space:pre;tab-size:2}
+.raw-list{display:flex;flex-direction:column}
+.raw-item{display:flex;justify-content:space-between;gap:10px;align-items:center;width:100%;
+  text-align:left;background:transparent;border:0;border-bottom:1px solid var(--line);
+  border-radius:0;padding:9px 12px;font:12px/1.4 ui-monospace,monospace;color:var(--text);
+  overflow-wrap:anywhere}
+.raw-item:hover{background:var(--panel-2)}
+.raw-item span{color:var(--muted);font-size:11px;flex:none}
+.apk-body .code-bar{position:sticky;top:0;z-index:1}

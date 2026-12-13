@@ -56,7 +56,72 @@ $('#ws-history').onclick=()=>wsRun(async()=>{if(!wsFile)throw Error('Pehle file 
 $('#ws-delete-file').onclick=()=>wsRun(async()=>{if(!wsFile)throw Error('Pehle file chunain.');if(!wsCanLeave())return;if(!confirm('File aur uska sara matn hamesha ke liye delete karein?'))return;await wsRequest('/api/workspace/delete-file',{project:wsProject,path:wsFile,expected:wsRevision});await wsLoadFiles();wsStatus('File delete ho gayi.')});
 $('#ws-delete-project').onclick=()=>wsRun(async()=>{if(!wsProject)throw Error('Pehle project chunain.');if(!wsCanLeave())return;if(!confirm('Is project ki SAARI files hamesha ke liye delete ho jayengi. Kya aap sure hain?'))return;await wsRequest('/api/workspace/delete-project',{project:wsProject});wsProject='';await wsLoadProjects();wsStatus('Project aur files delete ho gaye.')});
 function apkStatus(text){$('#ws-apk-status').textContent=text}
-async function apkLoad(){let list=$('#ws-apk-list');list.replaceChildren();if(!config?.apkStorageEnabled||!wsProject)return;try{let data=await wsRequest('/api/workspace/apks?project='+encodeURIComponent(wsProject));for(let file of data.apks||[]){let row=document.createElement('div'),label=document.createElement('span'),download=document.createElement('button'),remove=document.createElement('button');row.className='apk-row';label.textContent=file.filename+' · '+(file.bytes/1000000).toFixed(2)+' MB';download.textContent='Download';download.type='button';remove.textContent='Delete';remove.type='button';download.onclick=()=>wsRun(async()=>{apkStatus('Download ho raha hai…');let token=await currentToken();let r=await fetch('/api/workspace/apk-download?id='+encodeURIComponent(file.id),{headers:{Authorization:'Bearer '+token}});if(!r.ok)throw Error('APK download nahin hui.');let blob=await r.blob(),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=file.filename;a.click();setTimeout(()=>URL.revokeObjectURL(url),60000);apkStatus('Download shuru ho gaya.')});remove.onclick=()=>wsRun(async()=>{if(!confirm('Ye APK hamesha ke liye delete karein?'))return;await wsRequest('/api/workspace/apk-delete',{id:file.id});await apkLoad();apkStatus('APK delete ho gayi.')});let code=document.createElement('button');code.type='button';code.className='code-btn';code.title='APK ka code dekhein';code.setAttribute('aria-label','APK ka code dekhein');code.innerHTML='<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l-6-6 6-6M15 6l6 6-6 6"/></svg>';let panel=document.createElement('div');panel.className='apk-code';panel.hidden=true;code.onclick=()=>wsRun(async()=>{if(!panel.hidden){panel.hidden=true;return}if(!panel.dataset.loaded){panel.textContent='Code load ho raha hai…';let token=await currentToken();let r=await fetch('/api/workspace/apk-source?id='+encodeURIComponent(file.id),{headers:{Authorization:'Bearer '+token}});let j=await r.json();if(!r.ok)throw Error(j.error||'Code nahin mila.');panel.dataset.loaded='1';let bar=document.createElement('div');bar.className='code-bar';let name=document.createElement('span');name.textContent=j.filename+' · '+j.source.split('\n').length+' lines';let copy=document.createElement('button');copy.type='button';copy.className='ghost small';copy.textContent='Copy';copy.onclick=async()=>{try{await navigator.clipboard.writeText(j.source);copy.textContent='Copied';setTimeout(()=>copy.textContent='Copy',1200)}catch(e){}};let pre=document.createElement('pre');pre.textContent=j.source;bar.append(name,copy);panel.replaceChildren(bar,pre)}panel.hidden=false});row.append(label,download,code,remove);list.append(row,panel)}}catch(e){apkStatus(e.message)}}
+// Two views of one APK: the code that was written, and the real bytes inside it.
+async function apkOpenPanel(panel,file){
+ let token=await currentToken();
+ let head=document.createElement('div');head.className='apk-tabs';
+ let tabCode=document.createElement('button'),tabRaw=document.createElement('button');
+ tabCode.type=tabRaw.type='button';tabCode.className='ghost small';tabRaw.className='ghost small';
+ tabCode.textContent='Code';tabRaw.textContent='Raw (hex)';head.append(tabCode,tabRaw);
+ let body=document.createElement('div');body.className='apk-body';
+ panel.replaceChildren(head,body);panel.dataset.loaded='1';
+
+ async function showCode(){
+  tabCode.classList.add('on');tabRaw.classList.remove('on');
+  body.textContent='Code load ho raha hai…';
+  let r=await fetch('/api/workspace/apk-source?id='+encodeURIComponent(file.id),{headers:{Authorization:'Bearer '+token}});
+  let j=await r.json();
+  if(!r.ok){body.textContent=j.error||'Code nahin mila.';return}
+  let bar=document.createElement('div');bar.className='code-bar';
+  let name=document.createElement('span');name.textContent=j.filename+' · '+j.source.split('\n').length+' lines';
+  let copy=document.createElement('button');copy.type='button';copy.className='ghost small';copy.textContent='Copy';
+  copy.onclick=async()=>{try{await navigator.clipboard.writeText(j.source);copy.textContent='Copied';setTimeout(()=>copy.textContent='Copy',1200)}catch(e){}};
+  let pre=document.createElement('pre');pre.textContent=j.source;
+  bar.append(name,copy);body.replaceChildren(bar,pre);
+ }
+
+ async function showRaw(member){
+  tabRaw.classList.add('on');tabCode.classList.remove('on');
+  body.textContent='APK khol rahe hain…';
+  let url='/api/workspace/apk-raw?id='+encodeURIComponent(file.id)+(member?'&member='+encodeURIComponent(member):'');
+  let r=await fetch(url,{headers:{Authorization:'Bearer '+token}});
+  let j=await r.json();
+  if(!r.ok){body.textContent=j.error||'APK nahin khuli.';return}
+  if(!member){
+   // The listing: every real file inside the APK.
+   let title=document.createElement('div');title.className='code-bar';
+   let n=document.createElement('span');n.textContent=j.filename+' · '+(j.bytes/1024).toFixed(1)+' KB · '+(j.entries||[]).length+' files';
+   title.append(n);
+   let list=document.createElement('div');list.className='raw-list';
+   for(let e of j.entries||[]){let row=document.createElement('button');row.type='button';row.className='raw-item';row.textContent=e.name;let sz=document.createElement('span');sz.textContent=(e.bytes/1024).toFixed(1)+' KB';row.append(sz);row.onclick=()=>showRaw(e.name);list.append(row)}
+   body.replaceChildren(title,list);return;
+  }
+  let raw=j.raw||{},bar=document.createElement('div');bar.className='code-bar';
+  let back=document.createElement('button');back.type='button';back.className='ghost small';back.textContent='← sab files';back.onclick=()=>showRaw('');
+  let n=document.createElement('span');n.textContent=raw.member+' · '+(raw.bytes/1024).toFixed(1)+' KB · '+(raw.mode==='hex'?'raw bytes':raw.mode);
+  let copy=document.createElement('button');copy.type='button';copy.className='ghost small';copy.textContent='Copy';
+  let textOut=raw.mode==='hex'?(raw.lines||[]).join('\n'):(raw.content||raw.note||'');
+  copy.onclick=async()=>{try{await navigator.clipboard.writeText(textOut);copy.textContent='Copied';setTimeout(()=>copy.textContent='Copy',1200)}catch(e){}};
+  bar.append(back,n,copy);
+  let pre=document.createElement('pre');pre.textContent=textOut;
+  if(raw.mode==='hex'){
+   let mode=document.createElement('div');mode.className='apk-tabs';
+   let asHex=document.createElement('button'),asText=document.createElement('button');
+   asHex.type=asText.type='button';asHex.className='ghost small on';asText.className='ghost small';
+   asHex.textContent='Bytes';asText.textContent='Text';
+   asHex.onclick=async()=>{let r2=await fetch('/api/workspace/apk-raw?id='+encodeURIComponent(file.id)+'&member='+encodeURIComponent(raw.member)+'&mode=text',{headers:{Authorization:'Bearer '+token}});let j2=await r2.json();if(r2.ok&&j2.raw){pre.textContent=j2.raw.mode==='text'?j2.raw.content:(j2.raw.note||'')}else{pre.textContent=(j2.error||'Text nahin khula.')}};
+   asText.onclick=async()=>{await showRaw(member)};
+   mode.append(asHex,asText);body.replaceChildren(bar,mode,pre);return;
+  }
+  body.replaceChildren(bar,pre);
+ }
+
+ tabCode.onclick=()=>wsRun(showCode);
+ tabRaw.onclick=()=>wsRun(()=>showRaw(''));
+ await showCode();
+}
+
+async function apkLoad(){let list=$('#ws-apk-list');list.replaceChildren();if(!config?.apkStorageEnabled||!wsProject)return;try{let data=await wsRequest('/api/workspace/apks?project='+encodeURIComponent(wsProject));for(let file of data.apks||[]){let row=document.createElement('div'),label=document.createElement('span'),download=document.createElement('button'),remove=document.createElement('button');row.className='apk-row';label.textContent=file.filename+' · '+(file.bytes/1000000).toFixed(2)+' MB';download.textContent='Download';download.type='button';remove.textContent='Delete';remove.type='button';download.onclick=()=>wsRun(async()=>{apkStatus('Download ho raha hai…');let token=await currentToken();let r=await fetch('/api/workspace/apk-download?id='+encodeURIComponent(file.id),{headers:{Authorization:'Bearer '+token}});if(!r.ok)throw Error('APK download nahin hui.');let blob=await r.blob(),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=file.filename;a.click();setTimeout(()=>URL.revokeObjectURL(url),60000);apkStatus('Download shuru ho gaya.')});remove.onclick=()=>wsRun(async()=>{if(!confirm('Ye APK hamesha ke liye delete karein?'))return;await wsRequest('/api/workspace/apk-delete',{id:file.id});await apkLoad();apkStatus('APK delete ho gayi.')});let code=document.createElement('button');code.type='button';code.className='code-btn';code.title='APK ka code dekhein';code.setAttribute('aria-label','APK ka code dekhein');code.innerHTML='<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l-6-6 6-6M15 6l6 6-6 6"/></svg>';let panel=document.createElement('div');panel.className='apk-code';panel.hidden=true;code.onclick=()=>wsRun(async()=>{if(!panel.hidden){panel.hidden=true;return}if(!panel.dataset.loaded){await apkOpenPanel(panel,file)}panel.hidden=false});row.append(label,download,code,remove);list.append(row,panel)}}catch(e){apkStatus(e.message)}}
 $('#ws-apk-upload').onclick=()=>wsRun(async()=>{let file=$('#ws-apk-file').files[0];if(!wsProject)throw Error('Pehle project banayen.');if(!file||!file.name.toLowerCase().endsWith('.apk')||file.size<1||file.size>50000000)throw Error('APK file 50 MB tak chunain.');apkStatus('APK upload ho rahi hai…');let token=await currentToken();let r=await fetch('/api/workspace/apk-upload?project='+encodeURIComponent(wsProject)+'&name='+encodeURIComponent(file.name),{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/vnd.android.package-archive'},body:file});let data=await r.json();if(!r.ok)throw Error(data.error||'APK upload nahin hui.');$('#ws-apk-file').value='';await apkLoad();apkStatus('APK save ho gayi.')});
 window.addEventListener('beforeunload',e=>{if(wsDirty){e.preventDefault();e.returnValue=''}});
 
