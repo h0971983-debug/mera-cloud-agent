@@ -17,6 +17,7 @@ from collections import deque
 from sandbox_trial.daytona_smoke import run as sandbox_smoke
 from sandbox_trial.python_runner import run_python
 from sandbox_trial.multilang_runner import run_code
+from sandbox_trial import project_runner
 from http.server import ThreadingHTTPServer,BaseHTTPRequestHandler
 from pathlib import Path
 
@@ -335,13 +336,33 @@ class Handler(BaseHTTPRequestHandler):
   except ValueError as exc:
    return self.send(400,{'error':str(exc)})
   if not os.environ.get('DAYTONA_API_KEY'):return self.send(503,{'error':'Daytona key abhi set nahin hai.'})
-  try:
-   rows=workspace_client.read_file(integrations.URL,integrations.PUBLIC_KEY,token,project,path)
-  except Exception:return self.send(503,{'error':'File load nahin hui.'})
-  if not isinstance(rows,list) or len(rows)!=1:return self.send(404,{'error':'File nahin mili.'})
-  code=rows[0].get('content')
-  if not isinstance(code,str) or not code.strip():return self.send(400,{'error':'File khali hai.'})
-  if len(code.encode('utf-8'))>12000:return self.send(400,{'error':'File 12000 bytes se bari hai; sandbox mein itni bari file abhi nahin chalti.'})
+  # scope=project runs every saved file of the project; the default is the single file.
+  whole_project=data.get('scope')=='project'
+  files={}
+  if whole_project:
+   try:listing=workspace_client.files(integrations.URL,integrations.PUBLIC_KEY,token,project)
+   except Exception:return self.send(503,{'error':'Project load nahin hua.'})
+   if not isinstance(listing,list) or not listing:return self.send(404,{'error':'Project mein koi file nahin hai.'})
+   for item in listing[:project_runner.LIMITS['max_files']]:
+    name=item.get('path') if isinstance(item,dict) else None
+    if not isinstance(name,str):continue
+    try:rows=workspace_client.read_file(integrations.URL,integrations.PUBLIC_KEY,token,project,name)
+    except Exception:continue
+    if isinstance(rows,list) and len(rows)==1 and isinstance(rows[0].get('content'),str):
+     files[name]=rows[0]['content']
+  else:
+   try:rows=workspace_client.read_file(integrations.URL,integrations.PUBLIC_KEY,token,project,path)
+   except Exception:return self.send(503,{'error':'File load nahin hui.'})
+   if not isinstance(rows,list) or len(rows)!=1:return self.send(404,{'error':'File nahin mili.'})
+   files[path]=rows[0].get('content')
+  if not files:return self.send(404,{'error':'File nahin mili.'})
+  if whole_project and path not in files:return self.send(404,{'error':'Entry file project mein nahin hai.'})
+  code=files.get(path)
+  if not isinstance(code,str) or not code.strip():return self.send(400,{'error':'Entry file khali hai.'})
+  if whole_project:
+   try:project_runner.plan(language,path,files)
+   except project_runner.ProjectError as exc:return self.send(400,{'error':str(exc)})
+  elif len(code.encode('utf-8'))>12000:return self.send(400,{'error':'File 12000 bytes se bari hai; sandbox mein itni bari file abhi nahin chalti.'})
   global sandbox_last_attempt
   if not sandbox_lock.acquire(blocking=False):return self.send(429,{'error':'Sandbox test pehle se chal raha hai.'})
   try:
@@ -350,8 +371,11 @@ class Handler(BaseHTTPRequestHandler):
     if not reserve_guest_usage(integrations.URL,user.get('id'),'sandbox'):return self.send(429,{'error':'Sandbox limit poori hai ya quota check nahin hui.'})
    sandbox_last_attempt=time.monotonic()
    client,params_type=_daytona()
-   result=run_python(client,params_type,code) if language=='python' else run_code(client,params_type,language,code)
-   return self.send(200,{'result':result,'deleted':True,'path':path,'language':language})
+   if whole_project:
+    result=project_runner.run_project(client,params_type,language,path,files)
+   else:
+    result=run_python(client,params_type,code) if language=='python' else run_code(client,params_type,language,code)
+   return self.send(200,{'result':result,'deleted':True,'path':path,'language':language,'scope':'project' if whole_project else 'file'})
   except Exception as exc:
    print('workspace_run_error type='+type(exc).__name__,flush=True)
    return self.send(502,{'error':'Sandbox run ya cleanup mukammal nahin hua. Daytona dashboard par sandbox check karein.'})

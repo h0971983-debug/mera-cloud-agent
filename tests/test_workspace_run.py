@@ -114,3 +114,64 @@ class WorkspaceRunHTTPTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ProjectScopeTests(unittest.TestCase):
+    def setUp(self):
+        self.http = server.ThreadingHTTPServer(('127.0.0.1', 0), server.Handler)
+        threading.Thread(target=self.http.serve_forever, daemon=True).start()
+        self.base = 'http://127.0.0.1:%s' % self.http.server_port
+        server.sandbox_last_attempt = 0
+
+    def tearDown(self):
+        self.http.shutdown(); self.http.server_close()
+
+    def post(self, data):
+        req = urllib.request.Request(self.base + '/api/workspace/run', data=json.dumps(data).encode(),
+                                     headers={'Content-Type': 'application/json', 'Authorization': 'Bearer t'}, method='POST')
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r: return r.status, json.load(r)
+        except urllib.error.HTTPError as e: return e.code, json.load(e)
+
+    def listing(self, paths):
+        return [{'path': p} for p in paths]
+
+    def fake_read(self, mapping):
+        return lambda url, key, token, project, path: [{'path': path, 'content': mapping[path], 'revision': PROJECT}]
+
+    def test_project_scope_sends_every_saved_file(self):
+        mapping = {'main.py': 'import util\nprint(util.x)', 'util.py': 'x = 1'}
+        with patch.object(server, 'WORKSPACE_ENABLED', True), \
+             patch.object(server.Handler, 'identity', return_value=({'id': 'u1'}, 't')), \
+             patch.dict(os.environ, {'DAYTONA_API_KEY': 'x'}), \
+             patch.object(server.workspace_client, 'files', return_value=self.listing(mapping)), \
+             patch.object(server.workspace_client, 'read_file', side_effect=self.fake_read(mapping)), \
+             patch.object(server, '_daytona', return_value=(object(), object())), \
+             patch.object(server.project_runner, 'run_project', return_value={'output': 'ok', 'exit_code': 0, 'files': 2}) as run:
+            status, data = self.post({'project': PROJECT, 'path': 'main.py', 'scope': 'project'})
+        self.assertEqual(status, 200)
+        self.assertEqual(data['scope'], 'project')
+        self.assertEqual(run.call_args.args[4], mapping)
+
+    def test_project_scope_refuses_unsafe_stored_path(self):
+        mapping = {'main.py': 'x', '../evil.py': 'x'}
+        with patch.object(server, 'WORKSPACE_ENABLED', True), \
+             patch.object(server.Handler, 'identity', return_value=({'id': 'u1'}, 't')), \
+             patch.dict(os.environ, {'DAYTONA_API_KEY': 'x'}), \
+             patch.object(server.workspace_client, 'files', return_value=self.listing(mapping)), \
+             patch.object(server.workspace_client, 'read_file', side_effect=self.fake_read(mapping)), \
+             patch.object(server, '_daytona') as daytona:
+            status, data = self.post({'project': PROJECT, 'path': 'main.py', 'scope': 'project'})
+        self.assertEqual(status, 400)
+        daytona.assert_not_called()
+
+    def test_project_scope_requires_an_entry_file(self):
+        mapping = {'util.py': 'x = 1'}
+        with patch.object(server, 'WORKSPACE_ENABLED', True), \
+             patch.object(server.Handler, 'identity', return_value=({'id': 'u1'}, 't')), \
+             patch.dict(os.environ, {'DAYTONA_API_KEY': 'x'}), \
+             patch.object(server.workspace_client, 'files', return_value=self.listing(mapping)), \
+             patch.object(server.workspace_client, 'read_file', side_effect=self.fake_read(mapping)), \
+             patch.object(server, '_daytona') as daytona:
+            self.assertEqual(self.post({'project': PROJECT, 'path': 'main.py', 'scope': 'project'})[0], 404)
+            daytona.assert_not_called()
