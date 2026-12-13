@@ -4,17 +4,26 @@ URL=os.environ.get('SUPABASE_URL','').rstrip('/')
 PUBLIC_KEY=os.environ.get('SUPABASE_PUBLISHABLE_KEY','')
 OWNER=os.environ.get('OWNER_GOOGLE_EMAIL','').strip().lower()
 MODE=os.environ.get('AUTH_MODE','password')
+AUDIENCE=os.environ.get('AUTH_AUDIENCE','owner')
+TEST_GOOGLE_EMAILS={email.strip().lower() for email in os.environ.get('TEST_GOOGLE_EMAILS','').split(',') if email.strip()}
 GH_TOKEN=os.environ.get('GITHUB_READ_TOKEN','')
 GH_REPO='h0971983-debug/agent-read-practice'
 if MODE not in ('password','hybrid','google'): raise SystemExit('AUTH_MODE invalid')
+if AUDIENCE not in ('owner','test_google','all_google'): raise SystemExit('AUTH_AUDIENCE invalid')
 if URL and not re.fullmatch(r'https://[a-z0-9-]+\.supabase\.co',URL): raise SystemExit('Invalid SUPABASE_URL')
 if MODE in ('hybrid','google') and (not URL or not PUBLIC_KEY or not re.fullmatch(r'[^@\s]+@[^@\s]+\.[^@\s]+',OWNER)): raise SystemExit('Supabase URL, publishable key and owner email required')
+def is_owner(user):
+ return isinstance(user,dict) and isinstance(user.get('email'),str) and bool(OWNER) and user['email'].strip().lower()==OWNER
+
 def user_for_token(token):
  if not URL or not PUBLIC_KEY or not OWNER or len(token)>5000: return None
  req=urllib.request.Request(URL+'/auth/v1/user',headers={'apikey':PUBLIC_KEY,'Authorization':'Bearer '+token})
  try:
   with urllib.request.urlopen(req,timeout=8) as resp: data=json.load(resp)
-  return data if data.get('email','').lower()==OWNER and data.get('email_confirmed_at') and 'google' in data.get('app_metadata',{}).get('providers',[]) and data.get('id') else None
+  metadata=data.get('app_metadata') if isinstance(data,dict) else None
+  providers=metadata.get('providers') if isinstance(metadata,dict) else None
+  valid=(isinstance(data,dict) and isinstance(data.get('email'),str) and data.get('email_confirmed_at') and isinstance(providers,list) and 'google' in providers and isinstance(data.get('id'),str) and data['id'])
+  return data if valid and (AUDIENCE=='all_google' or is_owner(data) or (AUDIENCE=='test_google' and data['email'].strip().lower() in TEST_GOOGLE_EMAILS)) else None
  except (urllib.error.URLError,TimeoutError,ValueError): return None
 
 def valid_conversation(value):
