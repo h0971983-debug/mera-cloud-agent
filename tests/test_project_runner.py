@@ -58,6 +58,27 @@ class PlanTests(unittest.TestCase):
         with self.assertRaises(pr.ProjectError):
             pr.plan('java', 'Main.java', {'Main.java': 'package x; class Main{}'})
 
+    def test_java_file_is_renamed_to_its_public_class(self):
+        uploads, command = pr.plan('java', 'main.java', {'main.java': 'public class Main { public static void main(String[] a){} }'})
+        self.assertEqual([u[0] for u in uploads], ['Main.java'])
+        self.assertIn('/tmp/agent-proj/Main.java', command)
+        self.assertTrue(command.endswith('Main'))
+
+    def test_java_one_file_many_classes_runs_the_right_one(self):
+        source = 'class Helper { static int x = 6; }\npublic class Calc { public static void main(String[] a){ System.out.println(Helper.x); } }'
+        uploads, command = pr.plan('java', 'whatever.java', {'whatever.java': source})
+        self.assertEqual([u[0] for u in uploads], ['Calc.java'])
+        self.assertTrue(command.endswith('Calc'))
+
+    def test_java_without_public_class_uses_the_file_class(self):
+        uploads, command = pr.plan('java', 'demo.java', {'demo.java': 'class demo { public static void main(String[] a){} }'})
+        self.assertEqual([u[0] for u in uploads], ['demo.java'])
+        self.assertTrue(command.endswith('class')) if False else self.assertTrue(command.endswith('demo'))
+
+    def test_two_files_with_the_same_public_class_are_refused(self):
+        with self.assertRaises(pr.ProjectError):
+            pr.plan('java', 'a.java', {'a.java': 'public class Same {}', 'b.txt': 'x', 'b.java': 'public class Same {}'})
+
     def test_limits_are_enforced(self):
         many = {('f%d.py' % i): 'x' for i in range(25)}
         with self.assertRaises(pr.ProjectError):

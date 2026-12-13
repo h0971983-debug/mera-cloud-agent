@@ -5,7 +5,7 @@ Every path and command is built on the server from validated file names:
 - the shell command only contains fixed text plus shlex-quoted server-made paths
 - the selected editor file is the entry point; the language comes from its suffix
 """
-import shlex
+import re, shlex
 
 LIMITS = {'max_files': 24, 'max_total_bytes': 120000, 'max_file_bytes': 32768}
 SUFFIXES = {'.py': 'python', '.js': 'javascript', '.cpp': 'cpp', '.cc': 'cpp', '.java': 'java'}
@@ -40,6 +40,56 @@ def entry_language(entry):
     raise ProjectError('Is file ka language support nahin hai (sirf .py, .js, .cpp, .cc, .java).')
 
 
+IDENT = r'[A-Za-z_$][A-Za-z0-9_$]*'
+PUBLIC_CLASS = re.compile(r'\bpublic\s+(?:final\s+|abstract\s+|sealed\s+|static\s+)*(?:class|interface|enum|record)\s+(' + IDENT + r')')
+ANY_CLASS = re.compile(r'(?m)^\s*(?:(?:public|final|abstract|sealed|static)\s+)*(?:class|interface|enum|record)\s+(' + IDENT + r')')
+
+
+def java_public_class(content):
+    match = PUBLIC_CLASS.search(content or '')
+    return match.group(1) if match else None
+
+
+def java_first_class(content):
+    match = ANY_CLASS.search(content or '')
+    return match.group(1) if match else None
+
+
+def java_layout(entry, files):
+    """Map each .java file to the name javac requires, and pick the class to run.
+
+    A public class must live in a file of the same name. Instead of asking the user
+    to rename files, the sandbox copy is given the correct name; the stored file is
+    never changed. Only safe identifiers are accepted, so no shell text can slip in.
+    """
+    entry = clean_relative(entry)
+    targets = {}
+    used = {}
+    run_class = None
+    for path in sorted(files):
+        if not path.lower().endswith('.java'):
+            continue
+        content = files[path]
+        folder = path.rsplit('/', 1)[0] if '/' in path else ''
+        public = java_public_class(content)
+        if public:
+            name = public + '.java'
+        else:
+            name = path.rsplit('/', 1)[-1]
+        target = (folder + '/' + name) if folder else name
+        if target in used:
+            raise ProjectError('Do files mein ek hi public class "' + name[:-5] + '" hai; naam badlein.')
+        used[target] = path
+        targets[path] = target
+        if path == entry:
+            run_class = public or java_first_class(content) or path.rsplit('/', 1)[-1][:-5]
+    if entry not in targets:
+        raise ProjectError('Entry file .java honi chahiye.')
+    if not run_class or not run_class.isidentifier():
+        raise ProjectError('Java entry file mein class ka naam nahin mila.')
+    return targets, run_class
+
+
 def plan(language, entry, files):
     """Validate the project and return (uploads, command) without touching a sandbox."""
     entry = clean_relative(entry)
@@ -71,9 +121,18 @@ def plan(language, entry, files):
         raise ProjectError('Java file mein package declaration abhi support nahin hai; package hata kar try karein.')
     if not sources:
         raise ProjectError('Is language ki koi source file project mein nahin hai.')
+    java_targets = None
+    java_run_class = None
+    if language == 'java':
+        java_targets, java_run_class = java_layout(entry, files)
+        uploads = [(java_targets[p] if p in java_targets else p, c) for p, c in uploads]
+        sources = [java_targets[p] for p in sources if p in java_targets]
+        entry_in_sandbox = java_targets[entry]
+    else:
+        entry_in_sandbox = entry
     uploads.sort()
     quoted = [shlex.quote(ROOT + '/' + p) for p in sources]
-    entry_path = shlex.quote(ROOT + '/' + entry)
+    entry_path = shlex.quote(ROOT + '/' + entry_in_sandbox)
     if language == 'python':
         command = 'timeout 20s python3 ' + entry_path
     elif language == 'javascript':
@@ -86,7 +145,7 @@ def plan(language, entry, files):
         if not stem.isidentifier():
             raise ProjectError('Java entry file ka naam (class) sahi nahin hai.')
         command = ('command -v javac >/dev/null 2>&1 || { echo "Java compiler is not installed in this sandbox."; exit 127; }; '
-                   'timeout 40s javac -d ' + OUT + ' ' + ' '.join(quoted) + ' && timeout 20s java -cp ' + OUT + ' ' + shlex.quote(stem))
+                   'timeout 40s javac -d ' + OUT + ' ' + ' '.join(quoted) + ' && timeout 20s java -cp ' + OUT + ' ' + shlex.quote(java_run_class or stem))
     return uploads, command
 
 
