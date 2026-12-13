@@ -7,11 +7,11 @@ class LedgerError(RuntimeError):
   self.status=status
   super().__init__(message or ('Ledger request failed ('+str(status)+')'))
 
-def _req(base,key,token,path,body=None):
+def _req(base,key,token,path,body=None,method=None):
  if not re.fullmatch(r'https://[a-z0-9-]+\.supabase\.co',base):raise ValueError('Invalid host')
  headers={'apikey':key,'Content-Type':'application/json'}
  if token:headers['Authorization']='Bearer '+token
- req=urllib.request.Request(base+'/rest/v1/'+path,data=json.dumps(body).encode() if body is not None else None,headers=headers,method='POST' if body is not None else 'GET')
+ req=urllib.request.Request(base+'/rest/v1/'+path,data=json.dumps(body).encode() if body is not None else None,headers=headers,method=method or ('POST' if body is not None else 'GET'))
  try:
   with urllib.request.urlopen(req,timeout=15) as response:raw=response.read(65536)
  except urllib.error.HTTPError as exc:
@@ -27,6 +27,9 @@ class Ledger:
  def _call(self,name,data):return _req(self.url,self.secret,None,'rpc/'+name,data)
  def put_key(self,owner,project,length):return self._call('apk_admin_put_key',{'p_owner':uid(owner),'p_project':uid(project),'p_bytes':length})
  def reserve(self,owner,project,name,length):return self._call('apk_reserve',{'p_owner':uid(owner),'p_project':uid(project),'p_filename':name,'p_bytes':length})
+ def set_source(self,obj,text):
+  # A compact snapshot of the code that produced the APK; shown on demand.
+  return _req(self.url,self.secret,None,'workspace_apks?id=eq.'+uid(obj),{'source':text},'PATCH')
  def mark_ready(self,owner,obj):return self._call('apk_mark_ready',{'p_owner':uid(owner),'p_id':uid(obj)})
  def mark_deleting(self,owner,obj):return self._call('apk_mark_deleting',{'p_owner':uid(owner),'p_id':uid(obj)})
  def admin_release(self,obj):return self._call('apk_admin_release',{'p_id':uid(obj)})
@@ -49,3 +52,9 @@ def signing_key(url,secret,owner):
     rows=_req(url,secret,None,'workspace_apks?select=id,bytes&owner_id=eq.'+key+'&status=eq.key&limit=1')
     if not isinstance(rows,list) or len(rows)!=1:return None
     return rows[0]['id'],int(rows[0]['bytes'])
+
+
+def source_for(url,key,token,obj):
+    """The saved code snapshot for one APK, or None."""
+    rows=_req(url,key,token,'workspace_apks?select=id,filename,source&id=eq.'+uid(obj)+'&status=eq.ready&limit=1')
+    return rows[0] if isinstance(rows,list) and len(rows)==1 else None

@@ -135,3 +135,11 @@ details[open]>summary::before{transform:rotate(90deg)}
 .code-bar button{padding:3px 9px;font-size:11.5px}
 .code pre{margin:0;padding:12px;overflow:auto;max-height:340px;
   font:12.5px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace;color:#c8d1e0;white-space:pre;tab-size:2}
+
+/* APK row: a small code toggle and its panel */
+#ws-apk-list .code-btn{display:grid;place-items:center;width:30px;height:30px;padding:0;
+  border-radius:9px;background:transparent;border:1px solid var(--line);color:var(--muted)}
+#ws-apk-list .code-btn:hover{color:var(--text);background:var(--panel-2)}
+.apk-code{margin:2px 0 10px;border:1px solid var(--line);border-radius:12px;background:#0b0e13;overflow:hidden}
+.apk-code pre{margin:0;padding:12px;overflow:auto;max-height:340px;
+  font:12px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace;color:#c8d1e0;white-space:pre}

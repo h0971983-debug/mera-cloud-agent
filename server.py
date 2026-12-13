@@ -107,6 +107,36 @@ def _gate_for_test(workspace):
     """Names of the workspace tools a request with this context would offer."""
     return [d['name'] for d in _ALL_DECLARATIONS if d['name'].startswith('workspace_') and _gate(d,workspace)]
 
+def _remember_source(ledger,object_id,source):
+    """Store the code snapshot with the APK. Best effort: an APK without a snapshot
+    still works, it just says the code was not saved."""
+    try:
+        text=_source_text(source)
+        if text and len(text.encode('utf-8'))<=200000:
+            ledger.set_source(object_id,text)
+            return True
+    except Exception as exc:
+        print('apk_source_error type='+type(exc).__name__,flush=True)
+    return False
+
+
+def _source_text(source):
+    """One plain-text snapshot: a path header, then the exact content."""
+    if not isinstance(source,dict):return ''
+    files=source.get('files') or []
+    chunks=[]
+    for item in files:
+        if not isinstance(item,dict):continue
+        path=item.get('path');content=item.get('content')
+        if isinstance(path,str) and isinstance(content,str):
+            chunks.append('// ===== '+path+' =====\n'+content)
+    kept='\n\n'.join(chunks)
+    skipped=[p for p in (source.get('skipped') or []) if isinstance(p,str)]
+    if skipped:
+        kept+='\n\n// Chhori gayi files (bohat bari): '+', '.join(skipped)
+    return kept
+
+
 def _apk_sources(files, limit=12000):
     """The code that was compiled into the APK, in the order it matters.
 
@@ -464,6 +494,7 @@ def _chat_apk_action(user, token, data):
             note = ('APK signed hai aur install ke liye tayyar hai.' if sign_status == 'signed'
                     else 'APK unsigned hai: signing key set nahin hai ya sign fail hua (' + sign_status + '). Install se pehle sign karna hoga.')
             source = _apk_sources(files)
+            _remember_source(ledger, object_id, source)
             return {'built': True, 'name': name, 'bytes': len(apk_bytes), 'id': object_id,
                     'signing': sign_status, 'note': note, 'source': source}
         finally:
@@ -602,6 +633,12 @@ class Handler(BaseHTTPRequestHandler):
  def do_GET(self):
   path=urllib.parse.urlsplit(self.path).path
   if path=='/api/config':return self.send(200,{'authMode':integrations.MODE,'supabaseUrl':integrations.URL,'publishableKey':integrations.PUBLIC_KEY,'workspaceEnabled':WORKSPACE_ENABLED,'apkStorageEnabled':APK_STORAGE_ENABLED})
+  if path=='/api/workspace/apk-source':
+   if not APK_STORAGE_ENABLED:return self.send(404,{'error':'APK storage available nahin hai.'})
+   if not WORKSPACE_ENABLED:return self.send(404,{'error':'Workspace available nahin hai.'})
+   user,token=self.identity()
+   if not user or not token:return self.send(401,{'error':'Google login zaroori hai.'})
+   return self._apk_source(user,token)
   if path in ('/api/workspace/apks','/api/workspace/apk-download'):
    if not APK_STORAGE_ENABLED:return self.send(404,{'error':'APK storage available nahin hai.'})
    user,token=self.identity()
@@ -779,6 +816,7 @@ class Handler(BaseHTTPRequestHandler):
    except apk_coordinator.LimitError:return self.send(413,{'error':'APK storage limit poori hai (50 MB per user, 500 MB total).'})
    except apk_coordinator.PendingError:return self.send(503,{'error':'APK bani, lekin storage confirm nahin hui; quota cleanup zaroori hai.'})
    except Exception:return self.send(503,{'error':'APK bani, lekin save nahin hui.'})
+   _remember_source(ledger,object_id,_apk_sources(files))
    return self.send(200,{'ok':True,'id':object_id,'name':name,'bytes':len(apk_bytes),'signing':sign_status})
   finally:apk_upload_lock.release()
 
@@ -852,6 +890,19 @@ class Handler(BaseHTTPRequestHandler):
    except Exception:pass
    return self.send(503,{'error':'Key save nahin hui.','code':'unknown','detail':type(exc).__name__})
   return self.send(200,{'ok':True,'fingerprint':print_on})
+
+ def _apk_source(self,user,token):
+  """The code snapshot saved with one of the user\'s own APKs."""
+  if not APK_STORAGE_ENABLED:return self.send(404,{'error':'APK storage available nahin hai.'})
+  params=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+  obj=(params.get('id',[''])[0] or '').strip()
+  if not re.fullmatch(r'[0-9a-fA-F-]{36}',obj):return self.send(400,{'error':'APK id sahi nahin hai.'})
+  if not apk_ledger.get_for_user(integrations.URL,integrations.PUBLIC_KEY,token,obj):
+   return self.send(404,{'error':'APK nahin mili.'})
+  row=apk_ledger.source_for(integrations.URL,integrations.PUBLIC_KEY,token,obj)
+  if not row or not isinstance(row.get('source'),str) or not row['source'].strip():
+   return self.send(404,{'error':'Is APK ka code save nahin hua. Nayi build karein to code saath save hoga.'})
+  return self.send(200,{'id':obj,'filename':row.get('filename') or 'app.apk','source':row['source'][:200000]})
 
  def do_POST(self):
   apk_path=urllib.parse.urlsplit(self.path).path
