@@ -22,9 +22,12 @@ class StorageTests(unittest.TestCase):
    f.write(b'abc');f.flush();self.s.upload_new(OBJ,f.name,3)
   c=Connection.instances[-1];self.assertEqual(b''.join(c.chunks),b'abc');self.assertEqual(c.headers['x-upsert'],'false');self.assertNotIn('Authorization',c.headers);self.assertEqual(c.headers['Content-Length'],'3');self.assertEqual(c.path,'/storage/v1/object/workspace-apks/'+OBJ+'.apk')
  def test_metadata_and_uncertain_absence(self):
-  Connection.responses=[Response(200,b'{"metadata":{"size":3}}'),Response(404),Response(403)]
+  Connection.responses=[Response(200,b'{"size":3,"metadata":{}}'),Response(404),Response(403)]
   self.assertEqual(self.s.verified_size(OBJ),3);self.assertIs(self.s.exists(OBJ),False)
   with self.assertRaises(StorageError):self.s.exists(OBJ)
+ def test_untrusted_metadata_cannot_replace_top_level_size(self):
+  Connection.responses=[Response(200,b'{"metadata":{"size":3}}')]
+  with self.assertRaises(StorageError):self.s.verified_size(OBJ)
  def test_url_and_secret_never_untrusted(self):
   for url in ('http://example.supabase.co','https://evil.example/','https://example.supabase.co/other','https://user@example.supabase.co'):
    with self.assertRaises(ValueError):Storage(url,'sb_secret_fake')

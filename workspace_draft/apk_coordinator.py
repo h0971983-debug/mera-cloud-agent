@@ -31,13 +31,17 @@ def upload_verified_stream(user_id,project_id,name,stream,length,ledger,objects,
         reservation=ledger.reserve(owner,project,name,length)
         if not reservation:raise LimitError('Quota or project access')
         object_id=uid(reservation)
+        stage='upload'
         try:
             # Object names are server-generated UUIDs, never user-provided paths.
             # This method must use create-only semantics and must stream from disk.
             objects.upload_new(object_id,tmp.name,length)
+            stage='metadata'
             if objects.verified_size(object_id)!=length:raise RuntimeError('Unverified upload')
+            stage='ledger'
             if ledger.mark_ready(owner,object_id) is not True:raise RuntimeError('Unverified state')
         except Exception as exc:
+            print('apk_error stage='+stage+' type='+type(exc).__name__,flush=True)
             # Even if a deletion or HEAD now says absent, an upload can finish
             # after a timeout. Do not release until reconciled after quiescence.
             raise PendingError('Upload status needs reconciliation') from exc

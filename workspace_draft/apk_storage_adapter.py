@@ -45,7 +45,7 @@ class Storage:
         status,data=self._request('GET','/storage/v1/object/info/workspace-apks/'+self._name(obj))
         if status!=200:raise StorageError('Object metadata unavailable')
         try:
-            size=json.loads(data)['metadata']['size']
+            size=json.loads(data)['size']  # /object/info returns system size at the top level, not user metadata
             if type(size) is not int or size<0:raise ValueError()
             return size
         except (ValueError,TypeError,KeyError):raise StorageError('Invalid object metadata') from None
