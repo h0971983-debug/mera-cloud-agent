@@ -1,3 +1,4 @@
 pypdf==5.9.0
 openpyxl==3.1.5
 reportlab==4.4.10
+daytona==0.240.0

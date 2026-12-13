@@ -2,6 +2,8 @@
 import ast,base64,binascii,datetime,hmac,json,math,operator,os,re,urllib.parse,urllib.request,urllib.error
 import tools
 import integrations
+import threading,time
+from sandbox_trial.daytona_smoke import run as sandbox_smoke
 from http.server import ThreadingHTTPServer,BaseHTTPRequestHandler
 from pathlib import Path
 
@@ -72,6 +74,8 @@ def ask(message, web=False, file_text=None, github_allowed=False):
    used.append(name);results.append({'functionResponse':{'name':name,'response':{'result':output}}})
   contents.append({'role':'user','parts':results})
  raise ValueError('Tool steps ki limit poori ho gai.')
+sandbox_lock=threading.Lock()
+sandbox_last_attempt=0
 class Handler(BaseHTTPRequestHandler):
  def log_message(self,format,*args): pass
  def send(self,status,body,ctype='application/json; charset=utf-8'):
@@ -105,6 +109,22 @@ class Handler(BaseHTTPRequestHandler):
    integrations.history(token,'DELETE',user['id']);return self.send(200,{'ok':True})
   except Exception:return self.send(503,{'error':'History delete nahin hui.'})
  def do_POST(self):
+  if self.path=='/api/sandbox-test':
+   user,token=self.identity()
+   if not user or not token:return self.send(401,{'error':'Pehle owner Google account se login karein.'})
+   if not os.environ.get('DAYTONA_API_KEY'):return self.send(503,{'error':'Daytona key abhi set nahin hai.'})
+   global sandbox_last_attempt
+   if not sandbox_lock.acquire(blocking=False):return self.send(429,{'error':'Sandbox test pehle se chal raha hai.'})
+   try:
+    if time.monotonic()-sandbox_last_attempt<120:return self.send(429,{'error':'Dobara test ke liye 2 minute intezar karein.'})
+    sandbox_last_attempt=time.monotonic()
+    from daytona import Daytona,CreateSandboxFromSnapshotParams
+    result=sandbox_smoke(Daytona(),CreateSandboxFromSnapshotParams)
+    return self.send(200,{'result':result,'deleted':True})
+   except Exception as e:
+    print('sandbox_test_error type='+type(e).__name__,flush=True)
+    return self.send(502,{'error':'Sandbox test ya cleanup mukammal nahin hua. Daytona dashboard par sandbox check karein.'})
+   finally:sandbox_lock.release()
   if self.path!='/api/chat':return self.send(404,{'error':'Not found'})
   user,token=self.identity()
   if not user:return self.send(401,{'error':'Login sahi nahin hai ya session khatam ho gaya.'})
