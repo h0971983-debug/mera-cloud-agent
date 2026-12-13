@@ -125,3 +125,13 @@ details[open]>summary::before{transform:rotate(90deg)}
   .brand-text small{display:none}
   #chat{padding:8px 12px calc(10px + env(safe-area-inset-bottom))}
 }
+
+/* code cards in agent messages */
+.prose{white-space:pre-wrap}
+.code{margin:10px 0;border:1px solid var(--line);border-radius:12px;background:#0b0e13;overflow:hidden}
+.code-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;
+  padding:6px 10px;border-bottom:1px solid var(--line);background:var(--panel-2)}
+.code-bar span{font:11px/1 ui-monospace,monospace;letter-spacing:.5px;text-transform:uppercase;color:var(--muted)}
+.code-bar button{padding:3px 9px;font-size:11.5px}
+.code pre{margin:0;padding:12px;overflow:auto;max-height:340px;
+  font:12.5px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace;color:#c8d1e0;white-space:pre;tab-size:2}

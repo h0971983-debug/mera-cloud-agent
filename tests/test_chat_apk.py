@@ -303,3 +303,59 @@ class SigningKeyRouteTests(unittest.TestCase):
             status, _ = self.post({'project': PROJECT, 'password': 'password-12345', 'confirm': 'password-12345'})
         self.assertEqual(status, 403)
         make.assert_not_called()
+
+
+class ApkSourceTests(unittest.TestCase):
+    """The answer must be able to show the exact code that went into the APK."""
+
+    def files(self):
+        return html_app.project_from_html('Meri Dukaan', HTML)
+
+    def test_source_starts_with_the_manifest(self):
+        source = server._apk_sources(self.files())
+        self.assertEqual(source['files'][0]['path'], 'AndroidManifest.xml')
+        paths = [f['path'] for f in source['files']]
+        self.assertIn('java/com/agent/webapp/MainActivity.java', paths)
+        self.assertIn('res/values/strings.xml', paths)
+
+    def test_source_is_the_real_content_not_a_summary(self):
+        files = self.files()
+        source = server._apk_sources(files)
+        for item in source['files']:
+            self.assertEqual(item['content'], files[item['path']])
+
+    def test_source_is_capped_and_says_what_was_left_out(self):
+        files = {'AndroidManifest.xml': '<manifest/>', 'java/A.java': 'x' * 20000}
+        source = server._apk_sources(files, limit=1000)
+        self.assertEqual([f['path'] for f in source['files']], ['AndroidManifest.xml'])
+        self.assertEqual(source['skipped'], ['java/A.java'])
+
+    def test_build_reports_source_and_page_gets_it(self):
+        files = self.files()
+        with patch.object(server, 'APK_STORAGE_ENABLED', True), \
+             patch.object(server.integrations, 'AUDIENCE', 'test_google'), \
+             patch.object(server.integrations, 'is_owner', return_value=True), \
+             patch.object(server.integrations, 'URL', 'https://example.supabase.co'), \
+             patch.dict(os.environ, {'DAYTONA_API_KEY': 'x', 'QUOTA_SUPABASE_SECRET_KEY': 'sb_secret_fake'}), \
+             patch.object(server, '_daytona', return_value=(object(), object())), \
+             patch.object(server.apk_builder, 'build_apk', return_value=(APK, 'ok', False)), \
+             patch.object(server.apk_coordinator, 'upload_verified_stream', return_value=PROJECT):
+            action = server._chat_apk_action({'id': 'u1'}, 't', {'workspace_project': PROJECT})
+            result = action({'mode': 'html', 'title': 'Meri Dukaan', 'html': HTML})
+        self.assertTrue(result['built'])
+        self.assertEqual(result['source']['files'][0]['path'], 'AndroidManifest.xml')
+
+    def test_reply_carries_the_source_for_the_page(self):
+        script = [{'functionCall': {'name': 'build_apk_from_chat', 'args': {'mode': 'html', 'title': 'X', 'html': HTML}}},
+                  {'text': 'APK ban gayi.'}]
+        class R:
+            def __init__(self, parts): self._b = {'candidates': [{'content': {'role': 'model', 'parts': parts}}]}
+            def get(self, k, d=None): return self._b.get(k, d)
+        def fake(contents): return R([script.pop(0)])
+        action = lambda args: {'built': True, 'name': 'X.apk', 'bytes': 10, 'id': PROJECT, 'signing': 'signed',
+                               'source': {'files': [{'path': 'AndroidManifest.xml', 'content': '<manifest/>'}], 'skipped': []}}
+        with patch.object(server, 'model_call', side_effect=fake):
+            out = server.ask('is HTML ka APK banao', workspace={'token': 't', 'project': PROJECT, 'conversation': 'c'},
+                             apk_action=action)
+        self.assertEqual(out['apks'][0]['name'], 'X.apk')
+        self.assertEqual(out['apk_source']['files'][0]['path'], 'AndroidManifest.xml')
