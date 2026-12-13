@@ -2,6 +2,8 @@
 import ast,base64,binascii,datetime,hmac,json,math,operator,os,re,urllib.parse,urllib.request,urllib.error
 import tools
 import integrations
+from syntax_checker import check_python_syntax
+from data_checks import check_json,text_sha256
 import threading,time
 from sandbox_trial.daytona_smoke import run as sandbox_smoke
 from sandbox_trial.python_runner import run_python
@@ -29,6 +31,9 @@ def calculate(expr):
  return walk(ast.parse(expr,mode='eval').body)
 TOOLS=[{'functionDeclarations':[{'name':'calculate','description':'Calculate basic arithmetic. Supports +, -, *, /, %, parentheses; no powers.','parameters':{'type':'object','properties':{'expression':{'type':'string'}},'required':['expression']}},{'name':'current_time_utc','description':'Get the current UTC time.','parameters':{'type':'object','properties':{}}}]}]
 TOOLS[0]['functionDeclarations'] += [
+ {'name':'check_json','description':'Validate the syntax of supplied JSON text; do not claim its contents or schema are verified.','parameters':{'type':'object','properties':{'text':{'type':'string'}},'required':['text']}},
+ {'name':'text_sha256','description':'Compute SHA-256 of exact supplied text encoded as UTF-8, not the original binary file. Mention whitespace affects the result.','parameters':{'type':'object','properties':{'text':{'type':'string'}},'required':['text']}},
+ {'name':'check_python_syntax','description':'Check Python syntax without running the supplied code. This cannot establish correctness, security, dependencies or runtime behavior. Use for user-supplied Python syntax checks.','parameters':{'type':'object','properties':{'code':{'type':'string'}},'required':['code']}},
  {'name':'read_test_repository','description':'Read only the explicitly authorized private test repository. Empty path lists files. Other repos not available.','parameters':{'type':'object','properties':{'path':{'type':'string'}}}},
  {'name':'web_search','description':'Search public web when necessary. Not available when a file is attached.','parameters':{'type':'object','properties':{'query':{'type':'string'}},'required':['query']}},
  {'name':'read_web_page','description':'Read public URL explicitly provided by user. Only when no file is attached.','parameters':{'type':'object','properties':{'url':{'type':'string'}},'required':['url']}},
@@ -57,6 +62,9 @@ def ask(message, web=False, file_text=None, github_allowed=False):
    try:
     if name=='calculate': output=str(calculate(str(args.get('expression',''))))
     elif name=='current_time_utc': output=datetime.datetime.now(datetime.timezone.utc).isoformat()
+    elif name=='check_python_syntax': output=check_python_syntax(args.get('code'))
+    elif name=='check_json': output=check_json(args.get('text'))
+    elif name=='text_sha256': output=text_sha256(args.get('text'))
     elif name=='web_search':
      if private_context: output={'error':'Private file ya repo ki request mein web search band hai.'}
      else: web_used=True;output=tools.search(args.get('query',''))
