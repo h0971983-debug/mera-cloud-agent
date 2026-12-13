@@ -19,7 +19,9 @@ class Storage:
     def _request(self,method,path,body=None,content_type='application/json'):
         conn=self._factory(self._host,timeout=60)
         try:
-            headers={'apikey':self._secret,'Content-Type':content_type}
+            # New-style sb_secret_ keys are rejected by Storage unless the same key
+            # is also sent as a Bearer token; legacy JWT service keys keep working.
+            headers={'apikey':self._secret,'Authorization':'Bearer '+self._secret,'Content-Type':content_type}
             if body is not None:headers['Content-Length']=str(len(body))
             conn.request(method,path,body=body,headers=headers)
             response=conn.getresponse();raw=response.read(65536)
@@ -30,7 +32,7 @@ class Storage:
         name=self._name(obj);conn=self._factory(self._host,timeout=120)
         try:
             conn.putrequest('POST','/storage/v1/object/workspace-apks/'+name)
-            for key,val in {'apikey':self._secret,'Content-Type':'application/vnd.android.package-archive','Content-Length':str(length),'x-upsert':'false'}.items():conn.putheader(key,val)
+            for key,val in {'apikey':self._secret,'Authorization':'Bearer '+self._secret,'Content-Type':'application/vnd.android.package-archive','Content-Length':str(length),'x-upsert':'false'}.items():conn.putheader(key,val)
             conn.endheaders();remaining=length
             with open(path,'rb') as src:
                 while remaining:
@@ -43,6 +45,7 @@ class Storage:
         finally:conn.close()
     def verified_size(self,obj):
         status,data=self._request('GET','/storage/v1/object/info/workspace-apks/'+self._name(obj))
+        if self._missing(status,data):raise StorageError('Object not found')
         if status!=200:raise StorageError('Object metadata unavailable')
         try:
             size=json.loads(data)['size']  # /object/info returns system size at the top level, not user metadata
@@ -53,16 +56,26 @@ class Storage:
         body=json.dumps({'prefixes':[self._name(obj)]}).encode()
         status,_=self._request('DELETE','/storage/v1/object/workspace-apks',body)
         if not 200<=status<300:raise StorageError('Delete failed or uncertain')
+    @staticmethod
+    def _missing(status,raw):
+        # Storage answers a missing object with HTTP 400 whose JSON body carries
+        # statusCode 404 and code NoSuchKey, so the HTTP status alone is not enough.
+        if status==404:return True
+        if status!=400:return False
+        try:
+            body=json.loads(raw)
+            return body.get('statusCode')==404 or body.get('code')=='NoSuchKey'
+        except (ValueError,AttributeError,TypeError):return False
     def exists(self,obj):
-        status,_=self._request('GET','/storage/v1/object/info/workspace-apks/'+self._name(obj))
-        if status==404:return False
+        status,raw=self._request('GET','/storage/v1/object/info/workspace-apks/'+self._name(obj))
         if status==200:return True
+        if self._missing(status,raw):return False
         raise StorageError('Object existence uncertain')
     def open_download(self,obj,expected_size):
         if type(expected_size) is not int or not 0<expected_size<=50_000_000:raise ValueError('Invalid size')
         conn=self._factory(self._host,timeout=120)
         try:
-            conn.request('GET','/storage/v1/object/workspace-apks/'+self._name(obj),headers={'apikey':self._secret})
+            conn.request('GET','/storage/v1/object/workspace-apks/'+self._name(obj),headers={'apikey':self._secret,'Authorization':'Bearer '+self._secret})
             response=conn.getresponse()
             size=response.getheader('Content-Length')
             if response.status!=200 or size is None or not size.isdecimal() or int(size)!=expected_size:raise StorageError('Download unavailable or size mismatch')
