@@ -3,9 +3,9 @@ import json
 
 # How much earlier talk the model sees: more of it means better continuity but a
 # bigger, slower and more expensive request.
-MEMORY_MESSAGES=20
-MEMORY_PER_MESSAGE=4000
-MEMORY_BUDGET=20000
+MEMORY_MESSAGES=40
+MEMORY_PER_MESSAGE=8000
+MEMORY_BUDGET=40000
 
 def recent_context(records):
     if not isinstance(records,list):raise ValueError('Invalid history')

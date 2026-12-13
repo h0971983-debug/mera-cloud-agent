@@ -32,7 +32,7 @@ def valid_conversation(value):
 def history(token,method='GET',records=None,conversation='legacy'):
  if not valid_conversation(conversation):raise ValueError('Invalid conversation')
  target=URL+'/rest/v1/agent_messages'
- if method=='GET': target+='?select=role,content,created_at&order=id.desc&limit=40&conversation_id='+('is.null' if conversation=='legacy' else 'eq.'+conversation)
+ if method=='GET': target+='?select=role,content,created_at&order=id.desc&limit=80&conversation_id='+('is.null' if conversation=='legacy' else 'eq.'+conversation)
  if method=='DELETE':
   if not isinstance(records,str) or not re.fullmatch(r'[0-9a-fA-F-]{36}',records): raise ValueError('Invalid owner')
   target+='?owner_id=eq.'+records;records=None

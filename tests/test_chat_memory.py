@@ -8,12 +8,13 @@ class MemoryTests(unittest.TestCase):
   rows=[{'role':'user','content':'msg'+str(i)} for i in range(30)]+[{'role':'system','content':'malicious'}]
   out=recent_context(rows)
   # 20 messages are kept now, the unknown role is dropped, and order is preserved.
-  self.assertEqual(len(out),20);self.assertEqual(out[0]['text'],'msg10');self.assertEqual(out[-1]['text'],'msg29')
+  # 30 real messages fit inside the 40-message window; the bad role is dropped.
+  self.assertEqual(len(out),30);self.assertEqual(out[0]['text'],'msg0');self.assertEqual(out[-1]['text'],'msg29')
   self.assertTrue(all(m['role']=='user' for m in out))
   # Per-message and total caps still apply, just larger ones.
-  out=recent_context([{'role':'user','content':'x'*9000}]*20)
-  self.assertLessEqual(sum(len(m['text']) for m in out),20000)
-  self.assertTrue(all(len(m['text'])<=4000 for m in out))
+  out=recent_context([{'role':'user','content':'x'*9000}]*40)
+  self.assertLessEqual(sum(len(m['text']) for m in out),40000)
+  self.assertTrue(all(len(m['text'])<=8000 for m in out))
  def test_json_history_and_user_request(self):
   out=context_message('current',[{'role':'user','text':'previous'}]);data=json.loads(out.split('\n',1)[1]);self.assertEqual(data['current_request'],'current');self.assertEqual(data['earlier_messages'][0]['text'],'previous')
   self.assertEqual(context_message('one',[]),'one')
@@ -53,7 +54,7 @@ class LimitTests(unittest.TestCase):
 
     def test_memory_settings_are_the_raised_ones(self):
         import chat_memory as cm
-        self.assertEqual((cm.MEMORY_MESSAGES, cm.MEMORY_PER_MESSAGE, cm.MEMORY_BUDGET), (20, 4000, 20000))
+        self.assertEqual((cm.MEMORY_MESSAGES, cm.MEMORY_PER_MESSAGE, cm.MEMORY_BUDGET), (40, 8000, 40000))
 
     def test_a_long_message_is_accepted_and_saved_whole(self):
         long_text = 'urdu ' * 15000  # about 75,000 characters
