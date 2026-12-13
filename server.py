@@ -4,6 +4,7 @@ import tools
 import integrations
 from syntax_checker import check_python_syntax
 from data_checks import check_json,text_sha256
+import coding_tools
 import threading,time
 from sandbox_trial.daytona_smoke import run as sandbox_smoke
 from sandbox_trial.python_runner import run_python
@@ -31,6 +32,11 @@ def calculate(expr):
  return walk(ast.parse(expr,mode='eval').body)
 TOOLS=[{'functionDeclarations':[{'name':'calculate','description':'Calculate basic arithmetic. Supports +, -, *, /, %, parentheses; no powers.','parameters':{'type':'object','properties':{'expression':{'type':'string'}},'required':['expression']}},{'name':'current_time_utc','description':'Get the current UTC time.','parameters':{'type':'object','properties':{}}}]}]
 TOOLS[0]['functionDeclarations'] += [
+ {'name':'compare_text','description':'Compare two short texts and show a bounded line-by-line diff.','parameters':{'type':'object','properties':{'before':{'type':'string'},'after':{'type':'string'}},'required':['before','after']}},
+ {'name':'format_json','description':'Format and indent provided JSON text. Duplicate keys are not preserved.','parameters':{'type':'object','properties':{'text':{'type':'string'}},'required':['text']}},
+ {'name':'csv_summary','description':'Summarize small CSV text: header, row count, column count and inconsistent row widths.','parameters':{'type':'object','properties':{'text':{'type':'string'}},'required':['text']}},
+ {'name':'base64_text','description':'Encode or decode Base64 UTF-8 text; this is not encryption.','parameters':{'type':'object','properties':{'text':{'type':'string'},'operation':{'type':'string','enum':['encode','decode']}},'required':['text','operation']}},
+ {'name':'inspect_url','description':'Extract scheme, hostname, port and path from URL without connecting; does not prove URL is safe.','parameters':{'type':'object','properties':{'url':{'type':'string'}},'required':['url']}},
  {'name':'check_json','description':'Validate the syntax of supplied JSON text; do not claim its contents or schema are verified.','parameters':{'type':'object','properties':{'text':{'type':'string'}},'required':['text']}},
  {'name':'text_sha256','description':'Compute SHA-256 of exact supplied text encoded as UTF-8, not the original binary file. Mention whitespace affects the result.','parameters':{'type':'object','properties':{'text':{'type':'string'}},'required':['text']}},
  {'name':'check_python_syntax','description':'Check Python syntax without running the supplied code. This cannot establish correctness, security, dependencies or runtime behavior. Use for user-supplied Python syntax checks.','parameters':{'type':'object','properties':{'code':{'type':'string'}},'required':['code']}},
@@ -65,6 +71,11 @@ def ask(message, web=False, file_text=None, github_allowed=False):
     elif name=='check_python_syntax': output=check_python_syntax(args.get('code'))
     elif name=='check_json': output=check_json(args.get('text'))
     elif name=='text_sha256': output=text_sha256(args.get('text'))
+    elif name=='compare_text': output=coding_tools.compare_text(args.get('before'),args.get('after'))
+    elif name=='format_json': output=coding_tools.format_json(args.get('text'))
+    elif name=='csv_summary': output=coding_tools.csv_summary(args.get('text'))
+    elif name=='base64_text': output=coding_tools.base64_text(args.get('text'),args.get('operation'))
+    elif name=='inspect_url': output=coding_tools.inspect_url(args.get('url'))
     elif name=='web_search':
      if private_context: output={'error':'Private file ya repo ki request mein web search band hai.'}
      else: web_used=True;output=tools.search(args.get('query',''))
