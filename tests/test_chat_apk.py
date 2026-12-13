@@ -54,7 +54,7 @@ class ChatApkActionTests(unittest.TestCase):
                  patch.object(server.integrations, 'URL', 'https://example.supabase.co'), \
                  patch.dict(os.environ, {'DAYTONA_API_KEY': 'x', 'QUOTA_SUPABASE_SECRET_KEY': 'sb_secret_fake'}), \
                  patch.object(server, '_daytona', return_value=(object(), object())), \
-                 patch.object(server.apk_builder, 'build_apk', return_value=(APK, 'APK READY')), \
+                 patch.object(server.apk_builder, 'build_apk', return_value=(APK, 'APK READY', False)), \
                  patch.object(server.apk_coordinator, 'upload_verified_stream', return_value=PROJECT) as store:
                 self.store = store
                 yield
@@ -79,7 +79,7 @@ class ChatApkActionTests(unittest.TestCase):
              patch.object(server, '_daytona', return_value=(object(), object())), \
              patch.object(server.workspace_client, 'files', return_value=[{'path': 'AndroidManifest.xml'}]), \
              patch.object(server.workspace_client, 'read_file', return_value=[{'path': 'AndroidManifest.xml', 'content': manifest, 'revision': PROJECT}]), \
-             patch.object(server.apk_builder, 'build_apk', return_value=(APK, 'ok')) as build, \
+             patch.object(server.apk_builder, 'build_apk', return_value=(APK, 'ok', False)) as build, \
              patch.object(server.apk_coordinator, 'upload_verified_stream', return_value=PROJECT):
             action = server._chat_apk_action(self.owner(), 't', {'workspace_project': PROJECT})
             result = action({'mode': 'project'})
@@ -93,7 +93,7 @@ class ChatApkActionTests(unittest.TestCase):
              patch.object(server.integrations, 'URL', 'https://example.supabase.co'), \
              patch.dict(os.environ, {'DAYTONA_API_KEY': 'x', 'QUOTA_SUPABASE_SECRET_KEY': 'sb_secret_fake'}), \
              patch.object(server, '_daytona', return_value=(object(), object())), \
-             patch.object(server.apk_builder, 'build_apk', return_value=(APK, 'ok')) as build, \
+             patch.object(server.apk_builder, 'build_apk', return_value=(APK, 'ok', False)) as build, \
              patch.object(server.apk_coordinator, 'upload_verified_stream', return_value=PROJECT):
             action = server._chat_apk_action(self.owner(), 't', {'workspace_project': PROJECT})
             first = action({'mode': 'html', 'title': 'A', 'html': HTML})
@@ -168,40 +168,43 @@ if __name__ == '__main__':
 
 
 class SigningTests(unittest.TestCase):
-    def test_no_password_means_unsigned_with_reason(self):
+    def test_no_password_means_no_signing_material(self):
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop('APK_SIGNING_PASSWORD', None)
-            data, status = server._sign_if_configured({'id': 'u'}, b'PKxx', None, None)
-        self.assertEqual(status, 'no_password')
-        self.assertEqual(data, b'PKxx')
+            key, password = server._signing_material({'id': 'u'}, object())
+        self.assertIsNone(key); self.assertIsNone(password)
 
-    def test_no_stored_key_means_unsigned(self):
+    def test_no_stored_key_means_no_signing_material(self):
         with patch.dict(os.environ, {'APK_SIGNING_PASSWORD': 'password-12345'}), \
              patch.object(server.apk_ledger, 'signing_key', return_value=None):
-            data, status = server._sign_if_configured({'id': 'u'}, b'PKxx', object(), object())
-        self.assertEqual(status, 'no_key')
+            key, password = server._signing_material({'id': 'u'}, object())
+        self.assertIsNone(key)
 
-    def test_sign_failure_falls_back_to_unsigned_and_says_so(self):
-        fake_objects = type('O', (), {'download': lambda self, i, n: b'key'})()
-
-        def boom(*args, **kwargs):
-            raise server.apk_signer.SigningError('bad')
+    def test_key_is_read_from_private_storage(self):
+        fake_objects = type('O', (), {'download': lambda self, i, n: b'keystore-bytes'})()
         with patch.dict(os.environ, {'APK_SIGNING_PASSWORD': 'password-12345'}), \
-             patch.object(server.apk_ledger, 'signing_key', return_value=('id', 3)), \
-             patch.object(server.apk_signer, 'sign', side_effect=boom):
-            data, status = server._sign_if_configured({'id': 'u'}, b'PKxx', object(), fake_objects)
-        self.assertEqual(status, 'sign_failed')
-        self.assertEqual(data, b'PKxx')
+             patch.object(server.apk_ledger, 'signing_key', return_value=('id', 14)):
+            key, password = server._signing_material({'id': 'u'}, fake_objects)
+        self.assertEqual(key, b'keystore-bytes')
+        self.assertEqual(password, 'password-12345')
 
-    def test_successful_sign_returns_signed_bytes(self):
-        fake_objects = type('O', (), {'download': lambda self, i, n: b'key'})()
+    def test_download_failure_never_breaks_a_build(self):
+        class Boom:
+            def download(self, i, n):
+                raise RuntimeError('nope')
         with patch.dict(os.environ, {'APK_SIGNING_PASSWORD': 'password-12345'}), \
-             patch.object(server.apk_ledger, 'signing_key', return_value=('id', 3)), \
-             patch.object(server.apk_signer, 'sign', return_value=b'PKsigned') as sign:
-            data, status = server._sign_if_configured({'id': 'u'}, b'PKxx', object(), fake_objects)
-        self.assertEqual(status, 'signed')
-        self.assertEqual(data, b'PKsigned')
-        self.assertEqual(sign.call_args.args[2], 'password-12345')
+             patch.object(server.apk_ledger, 'signing_key', return_value=('id', 14)):
+            key, _ = server._signing_material({'id': 'u'}, Boom())
+        self.assertIsNone(key)
+
+    def test_status_is_honest(self):
+        self.assertEqual(server._sign_status(b'key', True), 'signed')
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop('APK_SIGNING_PASSWORD', None)
+            self.assertEqual(server._sign_status(None, False), 'no_password')
+        with patch.dict(os.environ, {'APK_SIGNING_PASSWORD': 'password-12345'}):
+            self.assertEqual(server._sign_status(None, False), 'no_key')
+            self.assertEqual(server._sign_status(b'key', False), 'sign_failed')
 
 
 class SigningKeyRouteTests(unittest.TestCase):
@@ -229,7 +232,8 @@ class SigningKeyRouteTests(unittest.TestCase):
         stack.enter_context(patch.object(server.integrations, 'AUDIENCE', 'test_google'))
         stack.enter_context(patch.object(server.integrations, 'is_owner', return_value=True))
         stack.enter_context(patch.object(server.integrations, 'URL', 'https://example.supabase.co'))
-        stack.enter_context(patch.dict(os.environ, {'QUOTA_SUPABASE_SECRET_KEY': 'sb_secret_fake'}))
+        stack.enter_context(patch.dict(os.environ, {'QUOTA_SUPABASE_SECRET_KEY': 'sb_secret_fake', 'DAYTONA_API_KEY': 'x'}))
+        stack.enter_context(patch.object(server, '_daytona', return_value=(object(), object())))
         return stack
 
     def test_short_password_is_refused(self):
@@ -240,8 +244,7 @@ class SigningKeyRouteTests(unittest.TestCase):
     def test_wrong_project_gives_a_clear_message(self):
         with self.ctx(), \
              patch.object(server.apk_ledger, 'signing_key', return_value=None), \
-             patch.object(server.apk_signer, 'create_keystore', return_value=b'k' * 4310), \
-             patch.object(server.apk_signer, 'fingerprint', return_value='AA:BB'), \
+             patch.object(server.apk_builder, 'create_keystore', return_value=(b'k' * 4310, 'AA:BB')), \
              patch.object(server.apk_ledger.Ledger, 'put_key', side_effect=server.apk_ledger.LedgerError(404)):
             status, data = self.post({'project': PROJECT, 'password': 'password-12345', 'confirm': 'password-12345'})
         self.assertEqual(status, 403)
@@ -251,8 +254,7 @@ class SigningKeyRouteTests(unittest.TestCase):
     def test_storage_failure_rolls_the_row_back(self):
         with self.ctx(), \
              patch.object(server.apk_ledger, 'signing_key', return_value=None), \
-             patch.object(server.apk_signer, 'create_keystore', return_value=b'k' * 4310), \
-             patch.object(server.apk_signer, 'fingerprint', return_value='AA:BB'), \
+             patch.object(server.apk_builder, 'create_keystore', return_value=(b'k' * 4310, 'AA:BB')), \
              patch.object(server.apk_ledger.Ledger, 'put_key', return_value=PROJECT), \
              patch.object(server.apk_ledger.Ledger, 'admin_release') as release, \
              patch.object(server.apk_storage_adapter.Storage, 'upload_new', side_effect=server.apk_storage_adapter.StorageError('boom')), \
@@ -263,13 +265,13 @@ class SigningKeyRouteTests(unittest.TestCase):
         self.assertTrue(delete.called)
         self.assertTrue(release.called)
 
-    def test_keytool_missing_is_named(self):
+    def test_sandbox_key_failure_is_named(self):
         with self.ctx(), \
              patch.object(server.apk_ledger, 'signing_key', return_value=None), \
-             patch.object(server.apk_signer, 'create_keystore', side_effect=FileNotFoundError('keytool')):
+             patch.object(server.apk_builder, 'create_keystore', side_effect=server.apk_builder.BuildError('no sandbox')):
             status, data = self.post({'project': PROJECT, 'password': 'password-12345', 'confirm': 'password-12345'})
         self.assertEqual(status, 502)
-        self.assertEqual(data['code'], 'keytool_missing')
+        self.assertEqual(data['code'], 'sandbox_key')
 
     def test_key_is_created_once_and_password_is_not_echoed(self):
         with self.ctx(), \
@@ -277,8 +279,7 @@ class SigningKeyRouteTests(unittest.TestCase):
              patch.object(server.apk_ledger.Ledger, 'put_key', return_value=PROJECT), \
              patch.object(server.apk_storage_adapter.Storage, 'upload_new') as upload, \
              patch.object(server.apk_storage_adapter.Storage, 'verified_size', return_value=4310), \
-             patch.object(server.apk_signer, 'create_keystore', return_value=b'k' * 4310), \
-             patch.object(server.apk_signer, 'fingerprint', return_value='AA:BB'):
+             patch.object(server.apk_builder, 'create_keystore', return_value=(b'k' * 4310, 'AA:BB')):
             status, data = self.post({'project': PROJECT, 'password': 'password-12345', 'confirm': 'password-12345'})
         self.assertEqual(status, 200)
         self.assertEqual(data['fingerprint'], 'AA:BB')
@@ -288,7 +289,7 @@ class SigningKeyRouteTests(unittest.TestCase):
     def test_existing_key_blocks_a_second_one(self):
         with self.ctx(), \
              patch.object(server.apk_ledger, 'signing_key', return_value=('id', 4000)), \
-             patch.object(server.apk_signer, 'create_keystore') as make:
+             patch.object(server.apk_builder, 'create_keystore') as make:
             status, data = self.post({'project': PROJECT, 'password': 'password-12345', 'confirm': 'password-12345'})
         self.assertEqual(status, 409)
         make.assert_not_called()
@@ -298,7 +299,7 @@ class SigningKeyRouteTests(unittest.TestCase):
              patch.object(server.Handler, 'identity', return_value=({'id': 'g'}, 't')), \
              patch.object(server.integrations, 'AUDIENCE', 'all_google'), \
              patch.object(server.integrations, 'is_owner', return_value=False), \
-             patch.object(server.apk_signer, 'create_keystore') as make:
+             patch.object(server.apk_builder, 'create_keystore') as make:
             status, _ = self.post({'project': PROJECT, 'password': 'password-12345', 'confirm': 'password-12345'})
         self.assertEqual(status, 403)
         make.assert_not_called()

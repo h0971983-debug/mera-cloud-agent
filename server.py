@@ -167,30 +167,36 @@ def _mark_key_ready(ledger,key_id):
     """Key rows skip the normal ready step; a stored key is simply present."""
     return True
 
-def _sign_if_configured(user, apk_bytes, ledger, objects):
-    """Sign with the user's stored key when the password and tools exist.
+def _signing_material(user, objects):
+    """Return (keystore_bytes, password) when the user can sign, else (None, None).
 
-    Returns (bytes, status). Status is 'signed' or the reason signing was skipped,
-    so the UI never claims an unsigned APK is installable.
+    The key is only ever read from private storage and passed straight to the
+    sandbox; it is never written to disk on the server.
     """
     password = os.environ.get(apk_signer.KEY_PASSWORD_ENV, '')
     if not password:
-        return apk_bytes, 'no_password'
+        return None, None
     try:
         stored = apk_ledger.signing_key(integrations.URL, os.environ.get('QUOTA_SUPABASE_SECRET_KEY', ''), user['id'])
     except Exception:
-        return apk_bytes, 'key_lookup_failed'
+        return None, None
     if not stored:
-        return apk_bytes, 'no_key'
+        return None, None
     key_id, key_size = stored
     try:
-        key_bytes = objects.download(key_id, key_size)
-        signed = apk_signer.sign(apk_bytes, key_bytes, password)
-        return signed, 'signed'
-    except apk_signer.SigningError:
-        return apk_bytes, 'sign_failed'
+        return objects.download(key_id, key_size), password
     except Exception:
-        return apk_bytes, 'sign_failed'
+        return None, None
+
+
+def _sign_status(keystore, signed):
+    """Human-readable signing state for the UI, never a claim we cannot back up."""
+    if signed:
+        return 'signed'
+    if not os.environ.get(apk_signer.KEY_PASSWORD_ENV, ''):
+        return 'no_password'
+    return 'sign_failed' if keystore else 'no_key'
+
 
 def _chat_apk_action(user, token, data):
     """Return a callable the model can use to build an APK mid-conversation.
@@ -251,9 +257,17 @@ def _chat_apk_action(user, token, data):
         if not apk_upload_lock.acquire(blocking=False):
             return {'error': 'APK operation pehle se chal raha hai; thori der baad koshish karein.'}
         try:
+            ledger = apk_ledger.Ledger(integrations.URL, secret)
+            objects = apk_storage_adapter.Storage(integrations.URL, secret)
+            keystore, key_password = _signing_material(user, objects)
+            sign_status = 'no_password' if not key_password else ('no_key' if not keystore else 'sign_failed')
             try:
                 client, params_type = _daytona()
-                apk_bytes, _log = apk_builder.build_apk(client, params_type, files)
+                apk_bytes, _log, signed_ok = apk_builder.build_apk(client, params_type, files,
+                                                                  keystore=keystore, key_password=key_password)
+                sign_status = _sign_status(keystore, signed_ok)
+            except apk_builder.BuildError as exc:
+                return {'error': str(exc)[:500]}
             except Exception as exc:
                 text = str(exc).lower()
                 if 'auth' in type(exc).__name__.lower() or 'credential' in text:
@@ -261,9 +275,6 @@ def _chat_apk_action(user, token, data):
                 if 'snapshot' in text or 'not found' in text:
                     return {'error': 'Build snapshot nahin mila (Render APK_BUILD_SNAPSHOT).'}
                 return {'error': 'APK build fail hua: ' + str(exc)[:500]}
-            ledger = apk_ledger.Ledger(integrations.URL, secret)
-            objects = apk_storage_adapter.Storage(integrations.URL, secret)
-            apk_bytes, sign_status = _sign_if_configured(user, apk_bytes, ledger, objects)
             name = apk_builder.suggested_name(files) if label is None else (re.sub(r'[^A-Za-z0-9]+', '-', label).strip('-')[:40] or 'app') + '.apk'
             try:
                 object_id = apk_coordinator.upload_verified_stream(user['id'], project, name, io.BytesIO(apk_bytes), len(apk_bytes), ledger, objects)
@@ -537,8 +548,12 @@ class Handler(BaseHTTPRequestHandler):
      files[name]=rows[0]['content']
    try:apk_builder.plan(files)
    except apk_builder.BuildError as exc:return self.send(400,{'error':str(exc)})
+   secret=os.environ.get('QUOTA_SUPABASE_SECRET_KEY','')
+   ledger=apk_ledger.Ledger(integrations.URL,secret);objects=apk_storage_adapter.Storage(integrations.URL,secret)
+   keystore,key_password=_signing_material(user,objects)
    client,params_type=_daytona()
-   try:apk_bytes,output=apk_builder.build_apk(client,params_type,files)
+   try:apk_bytes,output,signed_ok=apk_builder.build_apk(client,params_type,files,keystore=keystore,key_password=key_password)
+   except TypeError:apk_bytes,output,signed_ok=apk_builder.build_apk(client,params_type,files)
    except apk_builder.BuildError as exc:
     return self.send(502,{'error':'APK build nahin bana.','detail':str(exc)[:1500]})
    except Exception as exc:
@@ -550,9 +565,7 @@ class Handler(BaseHTTPRequestHandler):
     if 'not found' in text or 'snapshot' in text:
      return self.send(502,{'error':'Build snapshot nahin mila. Render mein APK_BUILD_SNAPSHOT='+apk_builder.SNAPSHOT+' check karein.', 'code':'snapshot'})
     return self.send(502,{'error':'Sandbox tayyar nahin hua.','code':'sandbox','detail':name})
-   secret=os.environ.get('QUOTA_SUPABASE_SECRET_KEY','')
-   ledger=apk_ledger.Ledger(integrations.URL,secret);objects=apk_storage_adapter.Storage(integrations.URL,secret)
-   apk_bytes,sign_status=_sign_if_configured(user,apk_bytes,ledger,objects)
+   sign_status=_sign_status(keystore,signed_ok)
    # The stored name comes from the app's own label, so it never depends on which
    # editor tab happened to be open when the user pressed the button.
    name=data.get('name')
@@ -601,11 +614,12 @@ class Handler(BaseHTTPRequestHandler):
   if apk_ledger.signing_key(integrations.URL,secret,user['id']):
    return self.send(409,{'error':'Aapki signing key pehle se mojood hai. Purani key hatae bina nayi nahin ban sakti.'})
   try:
-   key_bytes=apk_signer.create_keystore(password)
-   print_on=apk_signer.fingerprint(key_bytes,password)
-  except apk_signer.SigningError as exc:return self.send(502,{'error':'Key ban nahin saki: '+str(exc)[:160],'code':'keytool'})
+   key_client,key_params=_daytona()
+   key_bytes,print_on=apk_builder.create_keystore(key_client,key_params,password)
+  except apk_builder.BuildError as exc:
+   return self.send(502,{'error':'Key nahin ban saki: '+str(exc)[:160],'code':'sandbox_key'})
   except Exception as exc:
-   return self.send(502,{'error':'Key banane wale tools Render par nahin mile (keytool).','code':'keytool_missing','detail':type(exc).__name__})
+   return self.send(502,{'error':'Key banane ka sandbox nahin bana.','code':'sandbox','detail':type(exc).__name__})
   key_id=None
   try:
    key_id=ledger.put_key(user['id'],project.strip(),len(key_bytes))

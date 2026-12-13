@@ -54,7 +54,7 @@ class BuildRouteTests(unittest.TestCase):
              patch.object(server.workspace_client, 'files', return_value=[{'path': 'AndroidManifest.xml'}]), \
              patch.object(server.workspace_client, 'read_file', return_value=[self.store()]), \
              patch.object(server, '_daytona', return_value=(object(), object())), \
-             patch.object(server.apk_builder, 'build_apk', return_value=(APK, 'built ok')), \
+             patch.object(server.apk_builder, 'build_apk', return_value=(APK, 'built ok', False)), \
              patch.object(server.apk_coordinator, 'upload_verified_stream', return_value=PROJECT) as store:
             status, data = self.post({'project': PROJECT, 'name': 'Hello App'})
         self.assertEqual(status, 200)
@@ -113,7 +113,7 @@ class BuildRouteTests(unittest.TestCase):
              patch.object(server.workspace_client, 'files', return_value=[{'path': 'AndroidManifest.xml'}]), \
              patch.object(server.workspace_client, 'read_file', return_value=[self.store()]), \
              patch.object(server, '_daytona', return_value=(object(), object())), \
-             patch.object(server.apk_builder, 'build_apk', return_value=(APK, 'ok')), \
+             patch.object(server.apk_builder, 'build_apk', return_value=(APK, 'ok', False)), \
              patch.object(server.apk_coordinator, 'upload_verified_stream', side_effect=server.apk_coordinator.LimitError('full')):
             status, data = self.post({'project': PROJECT})
             self.assertEqual(status, 413)

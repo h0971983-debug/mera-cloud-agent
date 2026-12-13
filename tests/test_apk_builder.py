@@ -94,7 +94,9 @@ class FakeProcess:
     def __init__(self, code, output='built'):
         self.code = code
         self.output = output
-    def exec(self, command, timeout):
+    def exec(self, command, timeout, env=None):
+        self.last_env = env
+        self.last_command = command
         class R:
             exit_code = self.code
             result = self.output
@@ -168,7 +170,7 @@ class BuildTests(unittest.TestCase):
 
     def test_success_returns_apk_and_deletes_sandbox(self):
         client = FakeClient(FakeSandbox(FakeFs(b'PK\x03\x04rest'), FakeProcess(0)))
-        data, output = ab.build_apk(client, lambda **kw: kw, PROJECT_FILES)
+        data, output, signed = ab.build_apk(client, lambda **kw: kw, PROJECT_FILES)
         self.assertEqual(data, b'PK\x03\x04rest')
         self.assertTrue(client.deleted)
 

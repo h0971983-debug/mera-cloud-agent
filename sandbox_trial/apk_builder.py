@@ -67,8 +67,37 @@ with ZipFile(sys.argv[1], 'a') as z:
 PY
 fi
 "$BT/zipalign" -f -P 16 4 /tmp/agent-build/app.apk /tmp/agent-build/aligned.apk || exit 97
-cp /tmp/agent-build/aligned.apk "$OUT" || exit 98
+if [ -n "${SIGN_KS:-}" ] && [ -f "$SIGN_KS" ]; then
+  # Signing happens inside this throwaway sandbox; the key file is deleted with it.
+  ASJ="$BT/lib/apksigner.jar"
+  [ -f "$ASJ" ] || { echo "apksigner.jar missing in the snapshot."; exit 99; }
+  printf '%s\n' "${SIGN_PASS:-}" > /tmp/agent-build/.kspass
+  chmod 600 /tmp/agent-build/.kspass
+  java -jar "$ASJ" sign --ks "$SIGN_KS" --ks-key-alias agent --ks-pass stdin \
+    --min-sdk-version __MIN__ --out "$OUT" /tmp/agent-build/aligned.apk < /tmp/agent-build/.kspass || exit 99
+  java -jar "$ASJ" verify --min-sdk-version __MIN__ "$OUT" > /dev/null || exit 99
+  rm -f /tmp/agent-build/.kspass
+  echo "APK SIGNED"
+else
+  cp /tmp/agent-build/aligned.apk "$OUT" || exit 98
+fi
 echo "APK READY"
+'''
+
+KEY_SCRIPT = r'''#!/bin/bash
+# Create the user's signing key inside a throwaway sandbox: only keytool is needed,
+# and the key leaves only as bytes that the server stores privately.
+set -euo pipefail
+mkdir -p /tmp/agent-key || exit 90
+printf '%s\n%s\n' "${KT_PASS:-}" "${KT_PASS:-}" > /tmp/agent-key/.p || exit 90
+chmod 600 /tmp/agent-key/.p
+keytool -genkeypair -keystore /tmp/agent-key/agent.jks -storetype PKCS12 -alias agent \
+  -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=Mera Cloud Agent, O=Personal, C=PK" \
+  -storepass:file /tmp/agent-key/.p -keypass:file /tmp/agent-key/.p 2>/dev/null || exit 91
+keytool -list -v -keystore /tmp/agent-key/agent.jks -storepass:file /tmp/agent-key/.p 2>/dev/null \
+  | grep -m1 'SHA256:' | tr -s ' ' || true
+rm -f /tmp/agent-key/.p
+echo "KEY READY"
 '''
 
 
@@ -167,13 +196,47 @@ def plan(files):
     return uploads, build_script()
 
 
-def build_apk(client, params_type, files):
+def key_script():
+    return KEY_SCRIPT
+
+
+def create_keystore(client, params_type, password):
+    """Generate a signing key in a throwaway sandbox. Returns (bytes, fingerprint)."""
+    if not isinstance(password, str) or len(password) < 12:
+        raise BuildError('Password kam az kam 12 characters ka hona chahiye.')
+    params = params_type(language='python', public=False, network_block_all=True, ttl_minutes=5,
+                         auto_stop_interval=2, auto_delete_interval=0, ephemeral=True,
+                         snapshot=SNAPSHOT, labels={'purpose': 'agent-apk-key'})
+    sandbox = None
+    try:
+        sandbox = client.create(params, timeout=90)
+        sandbox.fs.upload_file(key_script().encode('utf-8'), '/tmp/make_key.sh', timeout=20)
+        result = sandbox.process.exec('bash /tmp/make_key.sh', env={'KT_PASS': password}, timeout=180)
+        output = str(result.result or '')
+        if int(result.exit_code) != 0 or 'KEY READY' not in output:
+            raise BuildError('Key sandbox mein nahin bani (code ' + str(result.exit_code) + ').')
+        data = sandbox.fs.download_file('/tmp/agent-key/agent.jks')
+        if not isinstance(data, (bytes, bytearray)) or len(data) < 1000:
+            raise BuildError('Key file sandbox se nahin mili.')
+        mark = [line for line in output.splitlines() if 'SHA256:' in line]
+        print_on = mark[0].split('SHA256:', 1)[1].strip() if mark else ''
+        return bytes(data), print_on
+    finally:
+        if sandbox is not None:
+            client.delete(sandbox, timeout=60, wait=True)
+
+
+def build_apk(client, params_type, files, keystore=None, key_password=None):
     """Create one sandbox, upload the project, run the build, return the APK bytes.
 
     `files` is the same mapping that plan() validated, so nothing reaches the
-    sandbox that was not checked first.
+    sandbox that was not checked first. When `keystore` is given the finished APK
+    is signed inside the sandbox and the signature is verified before it leaves.
     """
     uploads, script = plan(files)
+    signing = isinstance(keystore, (bytes, bytearray)) and len(keystore) > 1000 and bool(key_password)
+    if signing and not isinstance(key_password, str):
+        raise BuildError('Signing password sahi nahin hai.')
     params = params_type(language='python', public=False, network_block_all=True, ttl_minutes=10,
                          auto_stop_interval=5, auto_delete_interval=0, ephemeral=True,
                          snapshot=SNAPSHOT, labels={'purpose': 'agent-apk-build'})
@@ -187,7 +250,11 @@ def build_apk(client, params_type, files):
         for path, data in uploads:
             sandbox.fs.upload_file(data, ROOT + '/' + path, timeout=30)
         sandbox.fs.upload_file(script.encode('utf-8'), '/tmp/build_apk.sh', timeout=20)
-        result = sandbox.process.exec('bash /tmp/build_apk.sh', timeout=300)
+        env = {}
+        if signing:
+            sandbox.fs.upload_file(bytes(keystore), '/tmp/agent-key.jks', timeout=30)
+            env = {'SIGN_KS': '/tmp/agent-key.jks', 'SIGN_PASS': key_password}
+        result = sandbox.process.exec('bash /tmp/build_apk.sh', env=env or None, timeout=300)
         output = str(result.result or '')[:8000]
         if int(result.exit_code) != 0:
             raise BuildError('Build fail hua (step code ' + str(result.exit_code) + ').\n' + output[-3000:])
@@ -198,7 +265,8 @@ def build_apk(client, params_type, files):
             raise BuildError('Bani hui APK 50 MB se bari hai.')
         if data[:2] != b'PK':
             raise BuildError('Bani hui file APK format mein nahin hai.')
-        return bytes(data), output
+        signed = 'APK SIGNED' in output
+        return bytes(data), output, signed
     finally:
         if sandbox is not None:
             client.delete(sandbox, timeout=60, wait=True)
