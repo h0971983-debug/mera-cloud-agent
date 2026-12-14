@@ -31,7 +31,7 @@ class HtmlAppTests(unittest.TestCase):
             html_app.project_from_html('X', 123)
 
     def test_label_is_cleaned(self):
-        self.assertEqual(html_app.clean_label('  <b>Meri</b>   App '), 'b Meri /b App')
+        self.assertEqual(html_app.clean_label('  <b>Meri</b>   App '), 'Meri App')
         self.assertEqual(html_app.clean_label(''), 'Meri App')
 
 
