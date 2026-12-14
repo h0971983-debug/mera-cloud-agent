@@ -7,13 +7,13 @@ class LedgerError(RuntimeError):
   self.status=status
   super().__init__(message or ('Ledger request failed ('+str(status)+')'))
 
-def _req(base,key,token,path,body=None,method=None):
+def _req(base,key,token,path,body=None,method=None,max_response=65536):
  if not re.fullmatch(r'https://[a-z0-9-]+\.supabase\.co',base):raise ValueError('Invalid host')
  headers={'apikey':key,'Content-Type':'application/json'}
  if token:headers['Authorization']='Bearer '+token
  req=urllib.request.Request(base+'/rest/v1/'+path,data=json.dumps(body).encode() if body is not None else None,headers=headers,method=method or ('POST' if body is not None else 'GET'))
  try:
-  with urllib.request.urlopen(req,timeout=15) as response:raw=response.read(65536)
+  with urllib.request.urlopen(req,timeout=15) as response:raw=response.read(max_response)
  except urllib.error.HTTPError as exc:
   raise LedgerError(exc.code) from None
  except urllib.error.URLError:
@@ -58,7 +58,7 @@ def signing_key(url,secret,owner):
 
 def source_for(url,key,token,obj):
     """The saved code snapshot for one APK, or None."""
-    rows=_req(url,key,token,'workspace_apks?select=id,filename,source&id=eq.'+uid(obj)+'&status=eq.ready&limit=1')
+    rows=_req(url,key,token,'workspace_apks?select=id,filename,source&id=eq.'+uid(obj)+'&status=eq.ready&limit=1',max_response=1300000)
     return rows[0] if isinstance(rows,list) and len(rows)==1 else None
 
 

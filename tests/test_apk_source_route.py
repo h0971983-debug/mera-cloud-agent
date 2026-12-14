@@ -87,7 +87,7 @@ class SourceRouteTests(unittest.TestCase):
         with self.ctx(row={'id': APK_ID, 'filename': 'x.apk', 'source': None}):
             status, data = self.get()
         self.assertEqual(status, 404)
-        self.assertIn('Nayi build', data['error'])
+        self.assertIn('readable HTML', data['error'])
 
     def test_bad_id_is_rejected(self):
         with self.ctx(row={'source': SNAPSHOT}):
@@ -97,3 +97,37 @@ class SourceRouteTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+class ExistingHtmlSourceTests(SourceRouteTests):
+    def make_apk(self, content):
+        import io,zipfile
+        buf=io.BytesIO()
+        with zipfile.ZipFile(buf,'w',zipfile.ZIP_DEFLATED) as z:
+            z.writestr('assets/index.html',content)
+            z.writestr('classes.dex',b'compiled-binary')
+        return buf.getvalue()
+
+    def test_existing_apk_recovers_complete_html_without_a_build(self):
+        html='<!doctype html><html><body>سلام '+('x'*240000)+'</body></html>'
+        binary=self.make_apk(html)
+        storage=type('S',(),{'download':lambda self,obj,size:binary})()
+        with self.ctx(row={'id':APK_ID,'filename':'old.apk','source':None}), \
+             patch.object(server.apk_ledger,'get_for_user',return_value={'id':APK_ID,'filename':'old.apk','bytes':len(binary)}), \
+             patch.object(server,'_apk_storage',return_value=(object(),storage)), \
+             patch.object(server.apk_builder,'build_apk',side_effect=AssertionError('do not build')):
+            status,data=self.get()
+        self.assertEqual(status,200);self.assertEqual(data['source'].split('=====\n',1)[1],html)
+        self.assertIn('Java/manifest source save nahin hua',data['notice'])
+
+    def test_snapshot_and_embedded_html_are_both_shown(self):
+        html='<!doctype html><html><body>abc</body></html>';binary=self.make_apk(html)
+        storage=type('S',(),{'download':lambda self,obj,size:binary})()
+        with self.ctx(row={'id':APK_ID,'filename':'new.apk','source':SNAPSHOT}), \
+             patch.object(server.apk_ledger,'get_for_user',return_value={'id':APK_ID,'filename':'new.apk','bytes':len(binary)}), \
+             patch.object(server,'_apk_storage',return_value=(object(),storage)):
+            status,data=self.get()
+        self.assertEqual(status,200);self.assertIn(SNAPSHOT,data['source']);self.assertTrue(data['source'].endswith(html))
+
+    def test_does_not_extract_over_limit_asset(self):
+        binary=self.make_apk('x'*(server.html_app.HTML_LIMIT+1))
+        self.assertIsNone(server._apk_html_asset(binary))

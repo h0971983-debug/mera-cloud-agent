@@ -77,7 +77,8 @@ async function apkOpenPanel(panel,file){
   let copy=document.createElement('button');copy.type='button';copy.className='ghost small';copy.textContent='Copy';
   copy.onclick=async()=>{try{await navigator.clipboard.writeText(j.source);copy.textContent='Copied';setTimeout(()=>copy.textContent='Copy',1200)}catch(e){}};
   let pre=document.createElement('pre');pre.textContent=j.source;
-  bar.append(name,copy);body.replaceChildren(bar,pre);
+  let note=document.createElement('div');note.className='code-bar';note.textContent=j.notice||'';
+  bar.append(name,copy);body.replaceChildren(bar,note,pre);
  }
 
  async function showRaw(member){

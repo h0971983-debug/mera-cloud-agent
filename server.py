@@ -241,6 +241,19 @@ def _apk_raw(apk_bytes,member,mode,max_bytes=120000):
             'truncated':len(text) > max_bytes}
 
 
+def _apk_html_asset(apk_bytes):
+    """Read only the embedded HTML; compiled Java and Android XML are not source."""
+    import zipfile
+    with zipfile.ZipFile(io.BytesIO(apk_bytes)) as archive:
+        try: info=archive.getinfo('assets/index.html')
+        except KeyError: return None
+        if info.is_dir() or info.file_size > html_app.HTML_LIMIT: return None
+        with archive.open(info) as src: raw=src.read(html_app.HTML_LIMIT + 1)
+        if len(raw)>html_app.HTML_LIMIT or len(raw)!=info.file_size:return None
+        try: return raw.decode('utf-8')
+        except UnicodeDecodeError: return None
+
+
 def _prepare_build(files,project,label,ledger,owner):
     """Stamp a fresh versionCode/versionName and add a launcher icon when missing.
 
@@ -1236,12 +1249,26 @@ class Handler(BaseHTTPRequestHandler):
   params=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
   obj=(params.get('id',[''])[0] or '').strip()
   if not re.fullmatch(r'[0-9a-fA-F-]{36}',obj):return self.send(400,{'error':'APK id sahi nahin hai.'})
-  if not apk_ledger.get_for_user(integrations.URL,integrations.PUBLIC_KEY,token,obj):
-   return self.send(404,{'error':'APK nahin mili.'})
+  metadata=apk_ledger.get_for_user(integrations.URL,integrations.PUBLIC_KEY,token,obj)
+  if not metadata:return self.send(404,{'error':'APK nahin mili.'})
   row=apk_ledger.source_for(integrations.URL,integrations.PUBLIC_KEY,token,obj)
-  if not row or not isinstance(row.get('source'),str) or not row['source'].strip():
-   return self.send(404,{'error':'Is APK ka code save nahin hua. Nayi build karein to code saath save hoga.'})
-  return self.send(200,{'id':obj,'filename':row.get('filename') or 'app.apk','source':row['source'][:200000]})
+  saved=(row.get('source') if isinstance(row,dict) else None)
+  saved=saved if isinstance(saved,str) and saved.strip() else ''
+  embedded=None
+  # APKs built from HTML contain the original page as a ZIP asset. Read it
+  # on demand; no new build or database write is needed for existing APKs.
+  ledger,objects=_apk_storage()
+  if objects is not None and metadata.get('bytes'):
+   try:embedded=_apk_html_asset(objects.download(obj,int(metadata['bytes'])))
+   except Exception as exc:print('apk_source_read_error type='+type(exc).__name__,flush=True)
+  if embedded is not None:
+   text=(saved+'\n\n' if saved else '')+'// ===== assets/index.html (APK se) =====\n'+embedded
+   warning=('HTML APK ke andar se mili hai. '+
+            ('Baaki dikhaya gaya code build snapshot hai.' if saved else 'Purani build ka Java/manifest source save nahin hua tha; woh yahan recover nahin hota.'))
+   return self.send(200,{'id':obj,'filename':metadata.get('filename') or 'app.apk','source':text,'notice':warning})
+  if saved:
+   return self.send(200,{'id':obj,'filename':metadata.get('filename') or (row or {}).get('filename') or 'app.apk','source':saved,'notice':'Saved build snapshot; compiled code APK se poora recover nahin hota.'})
+  return self.send(404,{'error':'Is APK mein saved source ya readable HTML asset nahin mila; compiled Java source recover nahin hota.'})
 
  def do_POST(self):
   apk_path=urllib.parse.urlsplit(self.path).path
