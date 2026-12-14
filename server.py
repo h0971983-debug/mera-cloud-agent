@@ -80,7 +80,16 @@ MAX_MESSAGE_CHARS=1000000
 
 # The HTML the user actually sent with this message. The agent builds from this,
 # never from a copy it retypes, so the page cannot lose a line or a script.
-EXACT_HTML={}
+class _RequestHtml(threading.local):
+    # A separate dictionary for every request thread. Never use another user's page.
+    def __init__(self): self.data={}
+    def __getitem__(self,key): return self.data[key]
+    def __setitem__(self,key,value): self.data[key]=value
+    def __contains__(self,key): return key in self.data
+    def get(self,key,default=None): return self.data.get(key,default)
+    def clear(self): self.data.clear()
+    def __eq__(self,other): return self.data==other
+EXACT_HTML=_RequestHtml()
 HTML_ATTACH_LIMIT=2000000
 
 
@@ -1251,6 +1260,7 @@ class Handler(BaseHTTPRequestHandler):
     return self.send(502,{'error':'Sandbox test ya cleanup mukammal nahin hua. Daytona dashboard par sandbox check karein.'})
    finally:sandbox_lock.release()
   if self.path!='/api/chat':return self.send(404,{'error':'Not found'})
+  EXACT_HTML.clear()  # attached/pasted page belongs only to this request
   user,token=self.identity()
   if not user:return self.send(401,{'error':'Login sahi nahin hai ya session khatam ho gaya.'})
   stage='request'
