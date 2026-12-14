@@ -37,6 +37,8 @@ with sync_playwright() as p:
  assert page.locator('#message').evaluate('(e)=>e.clientHeight') < 80
  assert page.locator('#file-selected').is_hidden()
  assert base64.b64decode(received[1]['file']['base64'])==content
+ page.evaluate('window.scrollTo(0, document.body.scrollHeight)')
+ page.wait_for_timeout(900)
  page.screenshot(path='/home/user/agent-upload-composer-preview.png')
  print('PASS: selected filename, real 199 KB HTML payload, error recovery, clear and shrink after send')
  browser.close()
