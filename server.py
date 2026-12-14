@@ -597,13 +597,12 @@ def _chat_apk_action(user, token, data):
     def action(args):
         if state['used']:
             return {'error': 'Ek message mein sirf ek APK ban sakti hai.'}
-        state['used'] = True
         mode = args.get('mode')
         project = args.get('project')
         if isinstance(project, str) and re.fullmatch(r'[0-9a-fA-F-]{36}', project.strip()):
             project = project.strip()
         else:
-            project = data.get('workspace_project') if isinstance(data.get('workspace_project'), str) else None
+            project = data.get('workspace_project') or data.get('project')
         if not isinstance(project, str) or not re.fullmatch(r'[0-9a-fA-F-]{36}', project.strip()):
             return {'error': 'Pehle workspace mein ek project kholain, phir APK maangein.'}
         project = project.strip()
@@ -662,6 +661,9 @@ def _chat_apk_action(user, token, data):
             keystore, key_password = _signing_material(user, objects)
             sign_status = 'no_password' if not key_password else ('no_key' if not keystore else 'sign_failed')
             try:
+                # Preflight errors may be corrected in this same message, but
+                # only one actual sandbox build may start.
+                state['used'] = True
                 client, params_type = _daytona()
                 apk_bytes, _log, signed_ok = apk_builder.build_apk(client, params_type, files,
                                                                   keystore=keystore, key_password=key_password)
@@ -798,7 +800,9 @@ def ask(message, web=False, file_text=None, github_allowed=False, history_contex
      apk_failure=None
      print('apk_build_result=success',flush=True)
     else:
-     apk_failure=(str(output.get('error') or 'Build tool ne success confirm nahin ki.')[:500] if isinstance(output,dict) else 'Build tool se valid jawab nahin mila.')
+     new_failure=(str(output.get('error') or 'Build tool ne success confirm nahin ki.')[:500] if isinstance(output,dict) else 'Build tool se valid jawab nahin mila.')
+     # A second-call limit is not the original cause of a failed build.
+     if not apk_failure or new_failure != 'Ek message mein sirf ek APK ban sakti hai.': apk_failure=new_failure
      print('apk_build_result=failed',flush=True)
    used.append(name);results.append({'functionResponse':{'name':name,'response':{'result':output}}})
   contents.append({'role':'user','parts':results})
@@ -1310,7 +1314,7 @@ class Handler(BaseHTTPRequestHandler):
     if isinstance(asked_project,str) and re.fullmatch(r'[0-9a-fA-F-]{36}',asked_project.strip()):
      workspace_ctx={'token':token,'project':asked_project.strip(),'conversation':conversation,'owner_id':user['id']}
     else:workspace_ctx={'token':token,'project':'','conversation':conversation,'owner_id':user['id']}
-   apk_action=_chat_apk_action(user,token,data) if token else None
+   apk_action=_chat_apk_action(user,token,workspace_ctx or data) if token else None
    opened=(workspace_ctx or {}).get('project') or ''
    asked=(data.get('workspace_project') if isinstance(data.get('workspace_project'),str) else '') or ''
    result=ask(message,file_text=file_text,github_allowed=bool(token and integrations.is_owner(user)),history_context=history_context,guest=guest,workspace=workspace_ctx,apk_action=apk_action)
