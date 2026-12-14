@@ -24,7 +24,7 @@ def read_page(url,message):
 def upload_text(filename,data):
  if len(data)>2_000_000:raise ValueError('File 2 MB se bari hai.')
  ext=os.path.splitext(filename.lower())[1]
- if ext in ('.txt','.md','.csv'):
+ if ext in ('.txt','.md','.csv','.html','.htm'):
   text=data.decode('utf-8-sig',errors='replace')
  elif ext=='.pdf':
   from pypdf import PdfReader
