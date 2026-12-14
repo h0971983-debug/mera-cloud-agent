@@ -1,5 +1,5 @@
 -- DRAFT ONLY: never apply before security review, product limits and rollout approval.
--- Tentative limits: 5 projects/account, 30 files/project, 32768 bytes/file; 150 MB text shared.
+-- Tentative limits: 20 projects/account, 30 files/project, 32768 bytes/file; 150 MB text shared.
 -- Browser clients can read only their own rows; all writes use the quota-enforcing RPCs.
 create table public.workspace_projects (
   id uuid primary key default gen_random_uuid(),
@@ -37,7 +37,7 @@ begin
  end if;
  perform pg_advisory_xact_lock(hashtextextended(caller::text, 74910));
  select count(*) into n from public.workspace_projects where owner_id = caller;
- if n >= 5 then raise exception 'Project limit reached' using errcode='P0001'; end if;
+ if n >= 20 then raise exception 'Project limit reached' using errcode='P0001'; end if;
  insert into public.workspace_projects (owner_id,title) values (caller,btrim(p_title)) returning id into project;
  return project;
 end $fn$;

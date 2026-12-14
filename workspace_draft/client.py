@@ -16,7 +16,7 @@ def _request(url,key,token,resource,method='GET',body=None):
     return json.loads(data) if data else None
 
 def projects(url,key,token):
-    return _request(url,key,token,'workspace_projects?select=id,title,created_at&order=created_at.asc&limit=5')
+    return _request(url,key,token,'workspace_projects?select=id,title,created_at&order=created_at.asc&limit=20')
 
 def files(url,key,token,project):
     project=_uuid(project)

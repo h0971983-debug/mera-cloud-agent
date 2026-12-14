@@ -5,7 +5,7 @@ Limits here are tentative safety defaults, not a production storage policy.
 """
 import re, sqlite3, uuid
 
-MAX_PROJECTS = 5
+MAX_PROJECTS = 20
 MAX_FILES = 30
 MAX_FILE_BYTES = 32_768
 

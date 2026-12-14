@@ -11,7 +11,7 @@ class WorkspaceSchemaTests(unittest.TestCase):
   self.assertEqual(SQL.count('caller uuid := auth.uid()'),4)
  def test_quota_and_locks(self):
   self.assertEqual(SQL.count('pg_advisory_xact_lock(hashtextextended(caller::text, 74910))'),4)
-  self.assertIn('150000000',SQL);self.assertIn('pg_advisory_xact_lock(723941,782)',SQL);self.assertIn('if n >= 5',SQL);self.assertIn('if n >= 30',SQL);self.assertIn('octet_length(p_content) > 32768',SQL)
+  self.assertIn('150000000',SQL);self.assertIn('pg_advisory_xact_lock(723941,782)',SQL);self.assertIn('if n >= 20',SQL);self.assertIn('if n >= 30',SQL);self.assertIn('octet_length(p_content) > 32768',SQL)
  def test_revision_conflicts_fail_closed(self):
   self.assertIn("p_expected <> old_revision",SQL);self.assertIn("errcode='23505'",SQL)
  def test_untrusted_users_cannot_execute_anonymous_rpc(self):

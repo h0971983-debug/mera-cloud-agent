@@ -36,7 +36,7 @@ class WorkspaceTests(unittest.TestCase):
     try:w.create_project(self.a,'concurrent');return True
     except ValueError:return False
    finally:w.close()
-  with concurrent.futures.ThreadPoolExecutor(max_workers=10) as ex: results=list(ex.map(create,range(15)))
+  with concurrent.futures.ThreadPoolExecutor(max_workers=10) as ex: results=list(ex.map(create,range(MAX_PROJECTS+10)))
   self.assertEqual(sum(results),MAX_PROJECTS)
  def test_invalid_identifiers_fail(self):
   with self.assertRaises(ValueError):self.w.create_project('forged','project')

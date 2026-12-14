@@ -444,7 +444,7 @@ def _workspace_projects(workspace,action,args):
     the very next tool call can write files into it without a page reload."""
     if action=='list':
         rows=workspace_client.projects(integrations.URL,integrations.PUBLIC_KEY,workspace['token']) or []
-        return {'projects':[{'id':r.get('id'),'title':r.get('title')} for r in rows if isinstance(r,dict)][:5],
+        return {'projects':[{'id':r.get('id'),'title':r.get('title')} for r in rows if isinstance(r,dict)][:20],
                 'current':workspace.get('project') or ''}
     title=args.get('title')
     if not isinstance(title,str) or not title.strip():
