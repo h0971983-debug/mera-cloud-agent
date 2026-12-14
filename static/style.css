@@ -161,3 +161,17 @@ details[open]>summary::before{transform:rotate(90deg)}
 .apk-body .code-bar{position:sticky;top:0;z-index:1}
 
 .file-selected{max-width:100%;padding:2px 12px 6px;font-size:12px;color:var(--muted);overflow-wrap:anywhere}
+/* Light blue, compact navigation and workspace */
+:root{color-scheme:light;--bg:#f6f9ff;--panel:#fff;--panel-2:#f1f5ff;--line:#dce5f4;--text:#182943;--muted:#71819a;--accent:#326ce5;--accent-soft:#e9f1ff;--danger:#d44755}
+.top{background:linear-gradient(var(--bg) 80%,transparent)}
+.primary,#send{color:#fff!important}.primary:hover:not(:disabled),#send:hover:not(:disabled){background:#245aca;border-color:#245aca}
+button:hover:not(:disabled){background:#e8f0ff;border-color:#cfddf4}
+.user{border-color:#d7e5ff}.error{background:#fff2f3;border-color:#ffd7da;color:#a73540}
+.compose{box-shadow:0 8px 28px #31517d1a}#ws-run-result,.code,.apk-code{background:#f8faff;color:#243c5c}.code pre,.apk-code pre,.apk-body>pre{color:#243c5c}
+.apk-tabs button.on{border-color:#c9dcff}
+#sidebar-backdrop{position:fixed;inset:0;background:#12213e77;z-index:80}
+#sidebar{position:fixed;z-index:81;left:0;top:0;bottom:0;width:min(390px,91vw);overflow:auto;background:#fff;box-shadow:8px 0 35px #203a602b;padding:18px 16px calc(25px + env(safe-area-inset-bottom))}
+.side-heading{display:flex;align-items:center;justify-content:space-between;color:#1c3c72;font-size:17px}.side-actions{display:flex;gap:5px;border-bottom:1px solid var(--line);padding:8px 0}
+#chat-controls{display:block;margin:12px 0}#chat-items{display:flex;flex-direction:column;gap:3px;max-height:32vh;overflow:auto}.chat-item{width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left;border:0;background:transparent;font-size:13px;font-weight:500;color:#536985}.chat-item.active{background:#e8f0ff;color:#215aca}
+#workspace{margin-top:12px}#workspace:before{content:'Workspace';display:block;font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.07em;color:#72829a;margin-bottom:8px}#ws-panel{padding:12px;background:#f7faff}.field{min-width:100%}.field-line{display:flex;gap:4px}.field-line select{flex:1;width:0}#project-icons,#file-icons{display:flex}.ws-icon{flex:none;width:34px;padding:0;font-size:17px}#ws-editor{min-height:180px}.ws-actions{align-items:center}
+#scroll-bottom{position:fixed;z-index:35;bottom:100px;left:50%;transform:translateX(-50%);width:40px;height:40px;border-radius:50%;padding:0;background:#fff;color:#2862d9;border:1px solid #d9e5f8;box-shadow:0 3px 15px #1b3a6630;font-size:23px}

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#0f1115">
+<meta name="theme-color" content="#f5f8ff">
 <title>Mera Cloud Agent</title>
 <link rel="stylesheet" href="/style.css">
 <script src="/supabase.js" defer></script>
@@ -12,6 +12,7 @@
 <body>
 <div class="app">
   <header class="top">
+    <button id="sidebar-toggle" class="icon-btn" type="button" aria-label="Sidebar kholen" aria-expanded="false" title="Menu">☰</button>
     <div class="brand">
       <span class="mark" aria-hidden="true">
         <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/><circle cx="12" cy="12" r="3.2"/></svg>
@@ -22,15 +23,6 @@
       </div>
     </div>
     <div class="top-actions">
-      <button type="button" id="new-chat" class="icon-btn" title="Nayi chat" aria-label="Nayi chat">
-        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
-      </button>
-      <button type="button" id="ws-toggle" class="icon-btn" title="Workspace" aria-label="Workspace">
-        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7h6l2 2h10v10H3z"/></svg>
-      </button>
-      <button type="button" id="clear-history" class="icon-btn" title="Purani chat delete" aria-label="Purani chat delete">
-        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13"/></svg>
-      </button>
     </div>
   </header>
 
@@ -46,9 +38,23 @@
     </div>
   </div>
 
+  <div id="sidebar-backdrop" hidden></div>
+  <aside id="sidebar" aria-label="Chats aur workspace" hidden>
+    <div class="side-heading"><b>Menu</b><button id="sidebar-close" class="icon-btn" type="button" aria-label="Band karein">✕</button></div>
+    <div class="side-actions">      <button type="button" id="new-chat" class="icon-btn" title="Nayi chat" aria-label="Nayi chat">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+      </button>
+      <button type="button" id="ws-toggle" class="icon-btn" title="Workspace" aria-label="Workspace">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7h6l2 2h10v10H3z"/></svg>
+      </button>
+      <button type="button" id="clear-history" class="icon-btn" title="Purani chat delete" aria-label="Purani chat delete">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13"/></svg>
+      </button>
+</div>
   <div id="chat-controls" hidden>
     <label for="chat-list" class="sr">Purani chats</label>
-    <select id="chat-list" aria-label="Purani chats"></select>
+    <select id="chat-list" aria-label="Purani chats" class="sr"></select>
+    <div id="chat-items" aria-label="Chats"></div>
   </div>
 
   <section id="workspace" hidden>
@@ -56,19 +62,19 @@
       <div class="ws-row">
         <div class="field">
           <label for="ws-project">Project</label>
-          <select id="ws-project"></select>
+          <div class="field-line"><select id="ws-project"></select><span id="project-icons"></span></div>
         </div>
         <div class="field">
           <label for="ws-file">File</label>
-          <select id="ws-file"></select>
+          <div class="field-line"><select id="ws-file"></select><span id="file-icons"></span></div>
         </div>
       </div>
       <div class="ws-actions">
-        <button type="button" id="ws-create-project" class="ghost small">+ Project</button>
-        <button type="button" id="ws-create-file" class="ghost small">+ File</button>
+        <button type="button" id="ws-create-project" class="icon-btn ws-icon" title="Project banayein" aria-label="Project banayein">＋</button>
+        <button type="button" id="ws-create-file" class="icon-btn ws-icon" title="File banayein" aria-label="File banayein">＋</button>
         <button type="button" id="ws-history" class="ghost small">Purana version</button>
-        <button type="button" id="ws-delete-file" class="danger small">File delete</button>
-        <button type="button" id="ws-delete-project" class="danger small">Project delete</button>
+        <button type="button" id="ws-delete-file" class="icon-btn ws-icon" title="File delete" aria-label="File delete">🗑</button>
+        <button type="button" id="ws-delete-project" class="icon-btn ws-icon" title="Project delete" aria-label="Project delete">🗑</button>
       </div>
       <div id="ws-history-list" hidden></div>
       <textarea id="ws-editor" spellcheck="false" disabled aria-label="File ka code"></textarea>
@@ -102,10 +108,12 @@
     </div>
   </section>
 
+  </aside>
   <button type="button" id="sandbox-test" hidden>Sandbox test</button>
 
   <section id="messages" aria-live="polite"></section>
 
+  <button type="button" id="scroll-bottom" aria-label="Chat ke neeche jayein" title="Neeche jayein" hidden>↓</button>
   <form id="chat">
     <div class="compose">
       <label for="message" class="sr">Message</label>
