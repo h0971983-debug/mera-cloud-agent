@@ -54,35 +54,39 @@ import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 
 public class MainActivity extends Activity {
+  private static final int BAR_COLOR = 0xFF070A12;
   private WebView view;
+
+  // Old WebViews (before Chrome 108) do not know 100dvh, so a page built on it
+  // collapses. This one stylesheet rescues those pages without touching the file.
+  private static final String VH_FALLBACK =
+      "(function(){try{"
+      + "if(window.CSS&&CSS.supports&&CSS.supports('height','100dvh'))return;"
+      + "var s=document.createElement('style');"
+      + "s.textContent='html,body,.app{height:100vh!important;max-height:100vh!important;}';"
+      + "(document.head||document.documentElement).appendChild(s);"
+      + "}catch(e){}})();";
 
   @Override
   protected void onCreate(Bundle state) {
     super.onCreate(state);
 
-    // Draw behind the status and navigation bars so the page keeps the full screen
-    // height it was designed for, then let CSS env(safe-area-inset-*) handle insets.
+    // The page must never slide under the status bar: that hides the app's own header
+    // behind the clock. Bars stay outside the page, coloured like the page background.
     Window window = getWindow();
-    window.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS);
     window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
-    window.setStatusBarColor(Color.TRANSPARENT);
-    window.setNavigationBarColor(Color.TRANSPARENT);
+    window.setStatusBarColor(BAR_COLOR);
+    window.setNavigationBarColor(BAR_COLOR);
     if (Build.VERSION.SDK_INT >= 30) {
-      window.setDecorFitsSystemWindows(false);
+      window.setDecorFitsSystemWindows(true);
       window.setNavigationBarContrastEnforced(false);
-      window.setStatusBarContrastEnforced(false);
-    } else {
-      window.getDecorView().setSystemUiVisibility(
-          View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-              | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-              | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
     }
 
     view = new WebView(this);
     view.setLayoutParams(new FrameLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     // The page brings its own background; a white WebView would flash on open.
-    view.setBackgroundColor(Color.BLACK);
+    view.setBackgroundColor(BAR_COLOR);
 
     WebSettings settings = view.getSettings();
     settings.setJavaScriptEnabled(true);
@@ -109,8 +113,14 @@ public class MainActivity extends Activity {
     settings.setJavaScriptCanOpenWindowsAutomatically(false);
     settings.setMediaPlaybackRequiresUserGesture(false);
 
-    // Keep every link inside the app instead of opening a browser.
-    view.setWebViewClient(new WebViewClient());
+    // Keep every link inside the app instead of opening a browser, and patch the
+    // viewport units once the page is in.
+    view.setWebViewClient(new WebViewClient() {
+      @Override
+      public void onPageFinished(WebView web, String url) {
+        web.evaluateJavascript(VH_FALLBACK, null);
+      }
+    });
     view.setWebChromeClient(new WebChromeClient());
     view.setOverScrollMode(View.OVER_SCROLL_NEVER);
     view.setVerticalScrollBarEnabled(false);

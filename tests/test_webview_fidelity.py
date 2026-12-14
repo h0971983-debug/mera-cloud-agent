@@ -47,8 +47,25 @@ class FidelityTests(unittest.TestCase):
 
     def test_links_stay_inside_app(self):
         code = self.build()['java/com/agent/webapp/MainActivity.java']
-        self.assertIn('setWebViewClient(new WebViewClient())', code)
+        self.assertIn('setWebViewClient(new WebViewClient()', code)
         self.assertIn('canGoBack()', code)
+
+
+    def test_status_bar_does_not_cover_the_page(self):
+        code = self.build()['java/com/agent/webapp/MainActivity.java']
+        manifest = self.build()['AndroidManifest.xml']
+        # Edge-to-edge hid the app's own header behind the clock on a real phone.
+        self.assertNotIn('SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN', code)
+        self.assertIn('setDecorFitsSystemWindows(true)', code)
+        self.assertIn('setStatusBarColor(BAR_COLOR)', code)
+
+    def test_old_webviews_get_a_height_fallback(self):
+        code = self.build()['java/com/agent/webapp/MainActivity.java']
+        # Pages built on 100dvh collapse on WebViews older than Chrome 108.
+        self.assertIn('VH_FALLBACK', code)
+        self.assertIn('100dvh', code)
+        self.assertIn('100vh!important', code)
+        self.assertIn('onPageFinished', code)
 
     def test_fragment_is_wrapped_but_full_page_is_not(self):
         frag = self.build('<p>hi</p>')['assets/index.html']
