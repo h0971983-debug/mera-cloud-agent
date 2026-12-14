@@ -22,7 +22,7 @@ APK_LIMIT = 50_000_000
 MIN_SDK = 24
 TARGET_SDK = 36
 
-LIMITS = {'max_files': 60, 'max_total_bytes': 400000, 'max_file_bytes': 200000}
+LIMITS = {'max_files': 60, 'max_total_bytes': 2_400_000, 'max_file_bytes': 200000, 'max_html_bytes': 2_000_000}
 
 # Paths inside the project. Files elsewhere are ignored, so a stray file cannot
 # change where the build reads from.
@@ -252,11 +252,12 @@ def plan(files):
             data = content.encode('utf-8')
         else:
             raise BuildError('File ka content text ya bytes hona chahiye.')
-        if len(data) > LIMITS['max_file_bytes']:
-            raise BuildError('Har file 200000 bytes tak honi chahiye.')
+        limit = LIMITS['max_html_bytes'] if path == 'assets/index.html' else LIMITS['max_file_bytes']
+        if len(data) > limit:
+            raise BuildError('HTML 2 MB se bara hai.' if path == 'assets/index.html' else 'Har doosri file 200000 bytes tak honi chahiye.')
         total += len(data)
         if total > LIMITS['max_total_bytes']:
-            raise BuildError('Project 400000 bytes se bara hai; chhota project chunain.')
+            raise BuildError('Project 2.4 MB se bara hai; chhota project chunain.')
         uploads.append((path, data))
     return uploads, build_script()
 

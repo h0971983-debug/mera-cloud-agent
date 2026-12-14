@@ -612,7 +612,7 @@ def _chat_apk_action(user, token, data):
             if not isinstance(page,str) or not page.strip():
                 return {'error':'HTML nahin mila; page chat mein paste karein ya .html file attach karein.'}
             if len(page.encode('utf-8')) > html_app.HTML_LIMIT:
-                return {'error':'HTML 200 KB se bara hai; chhota page dein.'}
+                return {'error':'HTML 2 MB se bara hai; chhota page dein.'}
             title = html_app.clean_label(args.get('title') or 'Meri App')[:60]
             try:
                 rows=workspace_client.projects(integrations.URL,integrations.PUBLIC_KEY,token) or []

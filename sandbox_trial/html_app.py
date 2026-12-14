@@ -12,7 +12,7 @@ import re
 
 PACKAGE = 'com.agent.webapp'
 TITLE_LIMIT = 60
-HTML_LIMIT = 200000
+HTML_LIMIT = 2_000_000
 
 MANIFEST = '''<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="__PACKAGE__" android:versionCode="__CODE__" android:versionName="__NAME__">
@@ -181,7 +181,7 @@ def project_from_html(title, html=None, version_code=1, version_name='1.0', with
         if not isinstance(html, str):
             raise HtmlAppError('HTML text hona chahiye.')
         if len(html.encode('utf-8')) > HTML_LIMIT:
-            raise HtmlAppError('HTML 200 KB se bara hai; chhota page dein.')
+            raise HtmlAppError('HTML 2 MB se bara hai; chhota page dein.')
         body = html
     if '</html>' not in body.lower() and '<html' not in body.lower():
         # A fragment is fine: wrap it so the WebView always has a document.

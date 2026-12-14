@@ -26,7 +26,7 @@ class HtmlAppTests(unittest.TestCase):
         files = html_app.project_from_html('X', '<h1>sirf hissa</h1>')
         self.assertIn('<html', files['assets/index.html'].lower())
         with self.assertRaises(html_app.HtmlAppError):
-            html_app.project_from_html('X', 'a' * 200001)
+            html_app.project_from_html('X', 'a' * (html_app.HTML_LIMIT + 1))
         with self.assertRaises(html_app.HtmlAppError):
             html_app.project_from_html('X', 123)
 
