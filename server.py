@@ -686,13 +686,16 @@ def _chat_apk_action(user, token, data):
                 # Preflight errors may be corrected in this same message, but
                 # only one actual sandbox build may start.
                 state['used'] = True
+                print('apk_stage=daytona_client',flush=True)
                 client, params_type = _daytona()
                 apk_bytes, _log, signed_ok = apk_builder.build_apk(client, params_type, files,
                                                                   keystore=keystore, key_password=key_password)
                 sign_status = _sign_status(keystore, signed_ok)
             except apk_builder.BuildError as exc:
+                print('apk_stage=build_error type='+type(exc).__name__,flush=True)
                 return {'error': str(exc)[:500]}
             except Exception as exc:
+                print('apk_stage=build_exception type='+type(exc).__name__,flush=True)
                 text = str(exc).lower()
                 if 'auth' in type(exc).__name__.lower() or 'credential' in text:
                     return {'error': 'Daytona key ghalat hai (Render DAYTONA_API_KEY).'}
@@ -701,11 +704,13 @@ def _chat_apk_action(user, token, data):
                 return {'error': 'APK build fail hua: ' + str(exc)[:500]}
             name = apk_builder.suggested_name(files) if label is None else (re.sub(r'[^A-Za-z0-9]+', '-', label).strip('-')[:40] or 'app') + '.apk'
             try:
+                print('apk_stage=store_start',flush=True)
                 object_id = apk_coordinator.upload_verified_stream(user['id'], project, name, io.BytesIO(apk_bytes), len(apk_bytes), ledger, objects)
             except apk_coordinator.LimitError:
                 return {'error': 'APK ban gayi lekin storage limit poori hai (50 MB/user, 500 MB total).'}
             except Exception:
                 return {'error': 'APK ban gayi lekin save nahin hui; quota cleanup zaroori hai.'}
+            print('apk_stage=store_complete',flush=True)
             note = ('APK signed hai aur install ke liye tayyar hai.' if sign_status == 'signed'
                     else 'APK unsigned hai: signing key set nahin hai ya sign fail hua (' + sign_status + '). Install se pehle sign karna hoga.')
             source = _apk_sources(files)
@@ -1323,6 +1328,7 @@ class Handler(BaseHTTPRequestHandler):
     return self.send(502,{'error':'Sandbox test ya cleanup mukammal nahin hua. Daytona dashboard par sandbox check karein.'})
    finally:sandbox_lock.release()
   if self.path!='/api/chat':return self.send(404,{'error':'Not found'})
+  print('chat_stage=request_received',flush=True)
   EXACT_HTML.clear()  # attached/pasted page belongs only to this request
   user,token=self.identity()
   if not user:return self.send(401,{'error':'Login sahi nahin hai ya session khatam ho gaya.'})
@@ -1331,6 +1337,7 @@ class Handler(BaseHTTPRequestHandler):
    length=int(self.headers.get('Content-Length','0'))
    if length<1 or length>6000000:return self.send(413,{'error':'Message bohat bara hai (6 MB JSON se zyada).'})
    data=json.loads(self.rfile.read(length));message=data.get('message','')
+   print('chat_stage=body_decoded',flush=True)
    if not isinstance(message,str) or not 1<=len(message.strip())<=MAX_MESSAGE_CHARS: raise ValueError('Message 1 se %d characters tak likhein.'%MAX_MESSAGE_CHARS)
    conversation=data.get('conversation','legacy')
    if not integrations.valid_conversation(conversation):raise ValueError('Chat ID invalid hai.')
@@ -1365,6 +1372,7 @@ class Handler(BaseHTTPRequestHandler):
      history_context=recent_context(list(reversed(integrations.history(token,conversation=conversation))))
      memory_status='loaded'
     except Exception:memory_status='unavailable'
+   print('chat_stage=attachment_processed',flush=True)
    stage='ai'
    guest=bool(token and integrations.AUDIENCE in ('test_google','all_google') and not integrations.is_owner(user))
    workspace_ctx=None

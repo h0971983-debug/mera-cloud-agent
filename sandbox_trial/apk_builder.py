@@ -308,11 +308,14 @@ def build_apk(client, params_type, files, keystore=None, key_password=None):
                          snapshot=SNAPSHOT, labels={'purpose': 'agent-apk-build'})
     sandbox = None
     try:
+        print('apk_stage=sandbox_create_start',flush=True)
         sandbox = client.create(params, timeout=90)
+        print('apk_stage=sandbox_created',flush=True)
         # The project folder must exist before the script runs: build.sh refuses to
         # continue without it, so the failure is loud instead of building nothing.
         directories = sorted({ROOT} | {ROOT + '/' + path.rsplit('/', 1)[0] for path, _ in uploads if '/' in path})
         sandbox.process.exec('mkdir -p ' + ' '.join(shlex.quote(d) for d in directories), timeout=30)
+        print('apk_stage=source_upload_start',flush=True)
         for path, data in uploads:
             sandbox.fs.upload_file(data, ROOT + '/' + path, timeout=30)
         sandbox.fs.upload_file(script.encode('utf-8'), '/tmp/build_apk.sh', timeout=20)
@@ -320,11 +323,15 @@ def build_apk(client, params_type, files, keystore=None, key_password=None):
         if signing:
             sandbox.fs.upload_file(bytes(keystore), '/tmp/agent-key.jks', timeout=30)
             env = {'SIGN_KS': '/tmp/agent-key.jks', 'SIGN_PASS': key_password}
+        print('apk_stage=build_command_start',flush=True)
         result = sandbox.process.exec('bash /tmp/build_apk.sh', env=env or None, timeout=300)
+        print('apk_stage=build_command_finished',flush=True)
         output = str(result.result or '')[:8000]
         if int(result.exit_code) != 0:
             raise BuildError('Build fail hua (step code ' + str(result.exit_code) + ').\n' + output[-3000:])
+        print('apk_stage=apk_download_start',flush=True)
         data = sandbox.fs.download_file(OUT)
+        print('apk_stage=apk_download_finished',flush=True)
         if not isinstance(data, (bytes, bytearray)) or not data:
             raise BuildError('APK file sandbox se nahin mili.')
         if len(data) > APK_LIMIT:

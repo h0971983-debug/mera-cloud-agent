@@ -27,7 +27,7 @@ with sync_playwright() as p:
  prompt='APK banao. '+('Testing long prompt. '*35)
  page.locator('#message').fill(prompt)
  page.locator('#send').click()
- page.get_by_text('Message/file nahin bheji ja saki:',exact=False).wait_for()
+ page.get_by_text('Message/file par error:',exact=False).wait_for()
  assert page.locator('#message').input_value()==prompt.strip()
  assert page.locator('#file-selected').is_visible()
  assert base64.b64decode(received[0]['file']['base64'])==content
