@@ -75,6 +75,43 @@ class ExactHtmlTests(unittest.TestCase):
         self.assertEqual(server.EXACT_HTML['html'], big)
 
 
+class PastedHtmlTests(unittest.TestCase):
+    """The user pastes the page into the chat, so the code block is the source."""
+
+    def setUp(self):
+        server.EXACT_HTML.clear()
+
+    def tearDown(self):
+        server.EXACT_HTML.clear()
+
+    def test_paste_is_picked_up_byte_identical(self):
+        got = server._pasted_html(PAGE)
+        self.assertEqual(got, PAGE.strip())
+
+    def test_fenced_paste_is_unwrapped_exactly(self):
+        msg = 'ye mera code hai, is se apk banao:\n```html\n' + PAGE + '```\n'
+        self.assertEqual(server._pasted_html(msg), PAGE)
+
+    def test_plain_fence_without_language_works(self):
+        self.assertEqual(server._pasted_html('```\n' + PAGE + '```'), PAGE)
+
+    def test_small_snippet_is_not_a_page(self):
+        self.assertIsNone(server._pasted_html('```html\n<div>hi</div>\n```'))
+
+    def test_plain_chat_text_is_not_a_page(self):
+        self.assertIsNone(server._pasted_html('salam, apk banao meri html se'))
+
+    def test_agent_review_echo_is_not_taken(self):
+        # The assistant echoes the page back for review; that must not bury the original.
+        msg = ('Path: assets/index.html\n```html\n' + PAGE + '```\n'
+               'aur ye doosri file:\n```html\n' + PAGE.replace('Crypto', 'Copy') + '```')
+        self.assertIsNone(server._pasted_html(msg))
+
+    def test_first_page_wins_when_user_pastes_twice(self):
+        msg = '```html\n' + PAGE + '```\n```html\n' + PAGE.replace('ok', 'no') + '```'
+        self.assertEqual(server._pasted_html(msg), PAGE)
+
+
 class StopBuild(Exception):
     """Raised by the fake builder to look at the files without uploading anything."""
 

@@ -90,6 +90,50 @@ def _looks_like_html(name, raw, text):
     return '<html' in head or '<!doctype html' in head or '</body>' in head
 
 
+def _strip_fence(text):
+    """Take the body out of one ```html fence, keeping it byte for byte."""
+    lines=text.splitlines(True)
+    if len(lines)<2 or not lines[0].lstrip().startswith('```'): return text
+    if not lines[-1].strip().startswith('```'): return text
+    return ''.join(lines[1:-1])
+
+
+def _pasted_html(message):
+    """The user's own HTML, when they pasted it into the chat instead of attaching it.
+
+    Only a page the user wrote is taken, never a code block the assistant showed for
+    review: those sit under a "Path: ...html" style label and are echoes of the
+    user's page, so taking them would bury the original.
+    """
+    text=message or ''
+    at=text.find('```')
+    if at<0:
+        body=text.strip()
+        if len(body)<40: return None
+        low=body[:4000].lower()
+        looks=('<html' in low or '<!doctype html' in low
+               or ('<body' in low and '</body>' in body.lower())
+               or ('<div' in low and '<script' in low))
+        return body if looks and len(body.encode('utf-8'))<=HTML_ATTACH_LIMIT else None
+    while at>=0:
+        end=text.find('```',at+3)
+        if end<0: break
+        block=text[at:end+3]
+        body=_strip_fence(block)
+        low=body[:4000].lower()
+        is_page=('<html' in low or '<!doctype html' in low
+                 or ('<body' in low and '</body>' in low))
+        if is_page:
+            if len(body.encode('utf-8'))>HTML_ATTACH_LIMIT: return None
+            before=text[max(0,at-120):at].strip().splitlines()
+            label=(before[-1] if before else '').lower()
+            echo=re.search(r'(path|file|saved|created|assets/|\.html\b|\.java\b|\.xml\b)',label)
+            if not echo:
+                return body
+        at=text.find('```',end+3)
+    return None
+
+
 def _attach_html(attachment, raw, text):
     """Remember a full HTML attachment byte for byte; the model only sees a summary."""
     if not _looks_like_html(attachment.get('name',''), raw, text): return None
@@ -544,7 +588,7 @@ def _chat_apk_action(user, token, data):
                     # The model retyped the page and dropped something. The user's file wins.
                     print('apk_html_from_user size=%d model_copy=%d'%(len(exact),len(gave)),flush=True)
                 if exact: args=dict(args); args['html']=exact
-                elif not (isinstance(gave,str) and gave.strip()): return {'error':'HTML nahin mila; page dobara bhejein.'}
+                elif not (isinstance(gave,str) and gave.strip()): return {'error':'HTML nahin mila; page chat mein paste karein ya .html file attach karein.'}
                 # The version comes from the ledger, so each build can install over the last.
                 next_code = 1
                 if project:
@@ -1192,6 +1236,11 @@ class Handler(BaseHTTPRequestHandler):
      return self.send(413,{'error':html_note})
     elif truncated:file_text+='\n[File bohat lambi thi; sirf shuru ke 30000 characters parhe gaye.]'
    if file_text is not None and not file_text.strip(): raise ValueError('File se text nahin mila. Scanned PDF ke liye OCR abhi nahin hai.')
+   if 'html' not in EXACT_HTML:
+    # A code block pasted in the chat is kept exactly as typed, so the build never
+    # depends on the model copying it again.
+    pasted=_pasted_html(message)
+    if pasted: EXACT_HTML['html']=pasted
    memory_status='password'
    history_context=[]
    if token:
