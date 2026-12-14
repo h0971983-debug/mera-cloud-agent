@@ -604,7 +604,29 @@ def _chat_apk_action(user, token, data):
         else:
             project = data.get('workspace_project') or data.get('project')
         if not isinstance(project, str) or not re.fullmatch(r'[0-9a-fA-F-]{36}', project.strip()):
-            return {'error': 'Pehle workspace mein ek project kholain, phir APK maangein.'}
+            if mode != 'html' or not data.get('token'):
+                return {'error': 'Pehle workspace mein ek project kholain, phir APK maangein.'}
+            # An attached/pasted page is already supplied in this same request.
+            # Do not create empty projects for missing or over-limit input.
+            page = EXACT_HTML.get('html') or args.get('html')
+            if not isinstance(page,str) or not page.strip():
+                return {'error':'HTML nahin mila; page chat mein paste karein ya .html file attach karein.'}
+            if len(page.encode('utf-8')) > html_app.HTML_LIMIT:
+                return {'error':'HTML 200 KB se bara hai; chhota page dein.'}
+            title = html_app.clean_label(args.get('title') or 'Meri App')[:60]
+            try:
+                rows=workspace_client.projects(integrations.URL,integrations.PUBLIC_KEY,token) or []
+                matches=[r for r in rows if isinstance(r,dict) and isinstance(r.get('title'),str)
+                         and r['title'].strip().casefold()==title.casefold()
+                         and isinstance(r.get('id'),str) and re.fullmatch(r'[0-9a-fA-F-]{36}',r['id'])]
+                if matches:
+                    project=matches[0]['id']
+                    data['project']=project
+                else:
+                    project=_workspace_projects(data,'create',{'title':title})['project']
+            except Exception as exc:
+                print('apk_project_setup_error type='+type(exc).__name__,flush=True)
+                return {'error':'APK ke liye workspace project nahin ban saka. Project limit, login aur workspace settings check karein.'}
         project = project.strip()
         if mode == 'html':
             try:
