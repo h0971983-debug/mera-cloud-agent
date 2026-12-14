@@ -45,7 +45,7 @@ def upload_text(filename,data):
     for row in sh.iter_rows(min_row=1,max_row=200,max_col=20,values_only=True): lines.append('\t'.join(str(v)[:300] if v is not None else '' for v in row))
   finally:wb.close()
   text='\n'.join(lines)
- else:raise ValueError('Sirf TXT, MD, CSV, text PDF aur XLSX supported hain.')
+ else:raise ValueError('Sirf HTML, HTM, TXT, MD, CSV, text PDF aur XLSX supported hain. Android project ki ZIP ya APK se build abhi supported nahin.')
  return text[:30000],len(text)>30000
 
 def create_file(kind,title,content):
