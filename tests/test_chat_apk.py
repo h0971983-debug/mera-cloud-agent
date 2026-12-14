@@ -102,15 +102,32 @@ class ChatApkActionTests(unittest.TestCase):
         self.assertIn('error', second)
         self.assertEqual(build.call_count, 1)
 
-    def test_guest_and_missing_setup_get_no_action(self):
+    def test_missing_setup_explains_instead_of_hiding(self):
+        # Chup rehna hi wo bug tha jis se model "APK ban gayi" keh deta tha.
         with patch.object(server, 'APK_STORAGE_ENABLED', False), \
              patch.dict(os.environ, {'DAYTONA_API_KEY': 'x'}):
-            self.assertIsNone(server._chat_apk_action(self.owner(), 't', {}))
+            action = server._chat_apk_action(self.owner(), 't', {})
+            self.assertIsNotNone(action)
+            out = action({'mode': 'html', 'title': 'x', 'html': '<html></html>'})
+            self.assertFalse(out['built'])
+            self.assertIn('APK_STORAGE_ENABLED', out['error'])
+
+    def test_guest_gets_no_build(self):
+        with patch.object(server, 'APK_STORAGE_ENABLED', True), \
+             patch.object(server.integrations, 'AUDIENCE', 'test_google'), \
+             patch.object(server.integrations, 'is_owner', lambda u: False), \
+             patch.dict(os.environ, {'DAYTONA_API_KEY': 'x'}):
+            action = server._chat_apk_action({'id': '11111111-1111-1111-1111-111111111111'}, 't', {})
+            out = action({'mode': 'html', 'title': 'x', 'html': '<html></html>'})
+            self.assertFalse(out['built'])
+            self.assertIn('owner', out['error'])
         with patch.object(server, 'APK_STORAGE_ENABLED', True), \
              patch.object(server.integrations, 'AUDIENCE', 'all_google'), \
              patch.object(server.integrations, 'is_owner', return_value=False), \
              patch.dict(os.environ, {'DAYTONA_API_KEY': 'x'}):
-            self.assertIsNone(server._chat_apk_action({'id': 'guest'}, 't', {}))
+            guest = server._chat_apk_action({'id': '11111111-1111-1111-1111-111111111111'}, 't', {})
+            self.assertIsNotNone(guest)
+            self.assertFalse(guest({'mode': 'html', 'title': 'x', 'html': '<html></html>'})['built'])
 
     def test_build_failure_is_reported_honestly(self):
         with patch.object(server, 'APK_STORAGE_ENABLED', True), \

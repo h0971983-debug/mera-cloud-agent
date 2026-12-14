@@ -819,9 +819,9 @@ class Handler(BaseHTTPRequestHandler):
  def do_GET(self):
   path=urllib.parse.urlsplit(self.path).path
   if path=='/api/config':return self.send(200,{'authMode':integrations.MODE,'supabaseUrl':integrations.URL,'publishableKey':integrations.PUBLIC_KEY,'workspaceEnabled':WORKSPACE_ENABLED,'apkStorageEnabled':APK_STORAGE_ENABLED,'apkBuildReady':bool(APK_STORAGE_ENABLED and os.environ.get('DAYTONA_API_KEY')),'apkMissing':[n for n,b in (('WORKSPACE_ENABLED',WORKSPACE_ENABLED),('APK_STORAGE_ENABLED',APK_STORAGE_ENABLED),('DAYTONA_API_KEY',bool(os.environ.get('DAYTONA_API_KEY'))),('QUOTA_SUPABASE_SECRET_KEY',bool(os.environ.get('QUOTA_SUPABASE_SECRET_KEY')))) if not b]})
- if path=='/api/build-ready':
-  missing=[n for n,b in (('WORKSPACE_ENABLED',WORKSPACE_ENABLED),('APK_STORAGE_ENABLED',APK_STORAGE_ENABLED),('DAYTONA_API_KEY',bool(os.environ.get('DAYTONA_API_KEY'))),('QUOTA_SUPABASE_SECRET_KEY',bool(os.environ.get('QUOTA_SUPABASE_SECRET_KEY')))) if not b]
-  return self.send(200,{'ready':not missing,'missing':missing,'snapshot':bool(os.environ.get('APK_BUILD_SNAPSHOT'))})
+  if path=='/api/build-ready':
+   missing=[n for n,b in (('WORKSPACE_ENABLED',WORKSPACE_ENABLED),('APK_STORAGE_ENABLED',APK_STORAGE_ENABLED),('DAYTONA_API_KEY',bool(os.environ.get('DAYTONA_API_KEY'))),('QUOTA_SUPABASE_SECRET_KEY',bool(os.environ.get('QUOTA_SUPABASE_SECRET_KEY')))) if not b]
+   return self.send(200,{'ready':not missing,'missing':missing,'snapshot':bool(os.environ.get('APK_BUILD_SNAPSHOT'))})
   if path=='/api/workspace/apk-raw':
    if not APK_STORAGE_ENABLED:return self.send(404,{'error':'APK storage available nahin hai.'})
    user,token=self.identity()
