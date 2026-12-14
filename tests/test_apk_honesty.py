@@ -61,3 +61,16 @@ class ClaimGuardTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+class RealReplyTests(unittest.TestCase):
+    def test_not_called(self):
+        out=server._honest_apk_reply({'reply':'APK dobara build kar raha hoon. Intezar karein!', 'tools':[], 'apks':[]})
+        self.assertIn('tool call nahin kiya',out)
+        self.assertNotIn('Render settings',out)
+    def test_failure_visible(self):
+        out=server._honest_apk_reply({'reply':'Build ho gaya','tools':['build_apk_from_chat'],'apks':[],'apk_failure':'Project kholain'})
+        self.assertIn('Project kholain',out)
+        self.assertNotIn('Build ho gaya',out)
+    def test_success_untouched(self):
+        out=server._honest_apk_reply({'reply':'APK tayyar hai','tools':['build_apk_from_chat'],'apks':[{'id':'x'}]})
+        self.assertEqual(out,'APK tayyar hai')
