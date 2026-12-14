@@ -3,6 +3,7 @@ import ast,base64,binascii,datetime,io,hmac,json,math,operator,os,re,urllib.pars
 import uuid as uuid_mod
 import tools
 import integrations
+from apk_jobs import ApkJobs,JobBusy
 from syntax_checker import check_python_syntax
 from data_checks import check_json,text_sha256
 import coding_tools
@@ -28,6 +29,7 @@ MODEL=os.environ.get('GEMINI_MODEL','gemini-3.5-flash-lite')
 WORKSPACE_ENABLED=os.environ.get('WORKSPACE_ENABLED','false')=='true'
 APK_STORAGE_ENABLED=os.environ.get('APK_STORAGE_ENABLED','false')=='true' and WORKSPACE_ENABLED
 apk_upload_lock=threading.Lock()
+apk_jobs=ApkJobs()
 if not re.fullmatch(r'[A-Za-z0-9._-]+',MODEL): raise SystemExit('Invalid GEMINI_MODEL')
 if integrations.MODE in ('password','hybrid') and len(PASSWORD)<16: raise SystemExit('Set AGENT_PASSWORD to a long random value (at least 16 characters).')
 if not KEY: raise SystemExit('Set GEMINI_API_KEY in server environment, not in source code.')
@@ -697,11 +699,15 @@ def _chat_apk_action(user, token, data):
             except Exception as exc:
                 print('apk_stage=build_exception type='+type(exc).__name__,flush=True)
                 text = str(exc).lower()
-                if 'auth' in type(exc).__name__.lower() or 'credential' in text:
-                    return {'error': 'Daytona key ghalat hai (Render DAYTONA_API_KEY).'}
-                if 'snapshot' in text or 'not found' in text:
+                kind=type(exc).__name__.lower()
+                status=getattr(exc,'status_code',None) or getattr(getattr(exc,'response',None),'status_code',None)
+                if 'auth' in kind or status in (401,403):
+                    return {'error': 'Daytona authentication ya permissions ka masla hai; API key aur access check karein.'}
+                if isinstance(exc,TimeoutError) or 'timeout' in kind:
+                    return {'error': 'Daytona se waqt par jawab nahin mila (timeout). Dobara try se pehle APK list check karein.'}
+                if 'snapshot' in text and ('not found' in text or 'missing' in text):
                     return {'error': 'Build snapshot nahin mila (Render APK_BUILD_SNAPSHOT).'}
-                return {'error': 'APK build fail hua: ' + str(exc)[:500]}
+                return {'error': 'APK build fail hui ('+type(exc).__name__+'). Render Logs mein apk_stage dekhein.'}
             name = apk_builder.suggested_name(files) if label is None else (re.sub(r'[^A-Za-z0-9]+', '-', label).strip('-')[:40] or 'app') + '.apk'
             try:
                 print('apk_stage=store_start',flush=True)
@@ -917,6 +923,13 @@ class Handler(BaseHTTPRequestHandler):
   return None,None
  def do_GET(self):
   path=urllib.parse.urlsplit(self.path).path
+  if path=='/api/apk-job':
+   user,token=self.identity()
+   if not user or not token or not user.get('id'):return self.send(401,{'error':'Google login zaroori hai.'})
+   job_id=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get('id',[''])[0]
+   job=apk_jobs.get(user['id'],job_id)
+   if job is None:return self.send(404,{'error':'Build status nahin mila. APK list check karein; server restart hua ho sakta hai.'})
+   return self.send(200,job)
   if path=='/api/config':return self.send(200,{'authMode':integrations.MODE,'supabaseUrl':integrations.URL,'publishableKey':integrations.PUBLIC_KEY,'workspaceEnabled':WORKSPACE_ENABLED,'apkStorageEnabled':APK_STORAGE_ENABLED,'apkBuildReady':bool(APK_STORAGE_ENABLED and os.environ.get('DAYTONA_API_KEY')),'apkMissing':[n for n,b in (('WORKSPACE_ENABLED',WORKSPACE_ENABLED),('APK_STORAGE_ENABLED',APK_STORAGE_ENABLED),('DAYTONA_API_KEY',bool(os.environ.get('DAYTONA_API_KEY'))),('QUOTA_SUPABASE_SECRET_KEY',bool(os.environ.get('QUOTA_SUPABASE_SECRET_KEY')))) if not b]})
   if path=='/api/build-ready':
    missing=[n for n,b in (('WORKSPACE_ENABLED',WORKSPACE_ENABLED),('APK_STORAGE_ENABLED',APK_STORAGE_ENABLED),('DAYTONA_API_KEY',bool(os.environ.get('DAYTONA_API_KEY'))),('QUOTA_SUPABASE_SECRET_KEY',bool(os.environ.get('QUOTA_SUPABASE_SECRET_KEY')))) if not b]
@@ -1387,6 +1400,26 @@ class Handler(BaseHTTPRequestHandler):
    apk_action=_chat_apk_action(user,token,workspace_ctx or data) if token else None
    opened=(workspace_ctx or {}).get('project') or ''
    asked=(data.get('workspace_project') if isinstance(data.get('workspace_project'),str) else '') or ''
+   if token and user.get('id') and EXACT_HTML.get('html') and _explicit_html_build_request(message) and apk_action is not None:
+    # Copy the exact page into the worker's request-local storage; never let a
+    # browser disconnect or another user overwrite the build input.
+    html_for_job=EXACT_HTML['html']
+    def run_apk_job():
+     EXACT_HTML.clear();EXACT_HTML['html']=html_for_job
+     try:
+      built=_direct_html_build(apk_action,workspace_ctx)
+      built['workspace_project']=(workspace_ctx or {}).get('project') or ''
+      built['memory_status']=memory_status
+      try:
+       integrations.history(token,'POST',[{'owner_id':user['id'],'conversation_id':None if conversation=='legacy' else conversation,'role':'user','content':message},{'owner_id':user['id'],'conversation_id':None if conversation=='legacy' else conversation,'role':'assistant','content':built['reply'][:MAX_MESSAGE_CHARS]}])
+       built['saved']=True
+      except Exception:built['saved']=False
+      return built
+     finally: EXACT_HTML.clear()
+    try: job_id=apk_jobs.start(user['id'],run_apk_job)
+    except JobBusy as exc:return self.send(429,{'error':str(exc)})
+    print('apk_job_stage=accepted',flush=True)
+    return self.send(202,{'job_id':job_id,'state':'running'})
    result=ask(message,file_text=file_text,github_allowed=bool(token and integrations.is_owner(user)),history_context=history_context,guest=guest,workspace=workspace_ctx,apk_action=apk_action)
    # Tell the page when the agent opened or created a different project mid-answer.
    result['workspace_project']=(workspace_ctx or {}).get('project') or ''
